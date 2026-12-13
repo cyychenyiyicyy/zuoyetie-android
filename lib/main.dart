@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import 'board.dart';
+import 'updates.dart';
 
 void main() => runApp(const App());
 const green = Color(0xff176552);
@@ -146,13 +147,17 @@ class _Home extends State<Home> with WidgetsBindingObserver {
   }
 
   Future<void> menu(String choice) async {
+    if (choice == 'update') {
+      await checkUpdates(context);
+      return;
+    }
     if (choice == 'about') {
       final mit = await rootBundle.loadString('assets/LICENSE');
       if (mounted)
         showAboutDialog(
           context: context,
           applicationName: '作业帖',
-          applicationVersion: 'Android 1.0.0',
+          applicationVersion: 'Android $currentVersion',
           children: [
             ExpansionTile(
               title: const Text('MIT 许可证'),
@@ -245,6 +250,11 @@ class _Home extends State<Home> with WidgetsBindingObserver {
                           child: Text(busy ? '连接中…' : '连接并同步'),
                         ),
                       ),
+                      TextButton.icon(
+                        onPressed: busy ? null : () => checkUpdates(context),
+                        icon: const Icon(Icons.system_update_rounded),
+                        label: const Text('检查更新'),
+                      ),
                     ],
                   ),
                 ),
@@ -269,6 +279,7 @@ class _Home extends State<Home> with WidgetsBindingObserver {
             enabled: !busy,
             onSelected: menu,
             itemBuilder: (_) => const [
+              PopupMenuItem(value: 'update', child: Text('检查更新')),
               PopupMenuItem(value: 'about', child: Text('关于与许可证')),
               PopupMenuItem(value: 'exit', child: Text('断开连接')),
             ],

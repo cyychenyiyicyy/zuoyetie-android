@@ -29,11 +29,24 @@ android {
         versionName = flutter.versionName
     }
 
+    val signingFile = System.getenv("ANDROID_SIGNING_FILE")
+    signingConfigs {
+        if (!signingFile.isNullOrBlank()) {
+            create("distribution") {
+                storeFile = file(signingFile)
+                storeType = "PKCS12"
+                storePassword = System.getenv("ANDROID_SIGNING_PASSWORD")
+                keyAlias = System.getenv("ANDROID_SIGNING_ALIAS")
+                keyPassword = storePassword
+            }
+        }
+    }
+
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            if (!signingFile.isNullOrBlank()) {
+                signingConfig = signingConfigs.getByName("distribution")
+            }
         }
     }
 }

@@ -19,12 +19,33 @@ jobs:
       - run: flutter pub get
       - run: flutter analyze --no-pub
       - run: flutter test --no-pub
-      - run: flutter build apk --release --no-pub --build-number=${{ github.run_number }}
-      - run: |
+      - name: Build signed Android APK
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        env:
+          ANDROID_SIGNING_PFX: ${{ secrets.ANDROID_SIGNING_PFX }}
+          ANDROID_SIGNING_PASSWORD: ${{ secrets.ANDROID_SIGNING_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          export ANDROID_SIGNING_FILE="$RUNNER_TEMP/signing.p12"
+          trap 'rm -f "$ANDROID_SIGNING_FILE"' EXIT
+          printf %s "$ANDROID_SIGNING_PFX" | base64 --decode > "$ANDROID_SIGNING_FILE"
+          unset ANDROID_SIGNING_PFX
+          alias_name=$(keytool -list -v -keystore "$ANDROID_SIGNING_FILE" -storetype PKCS12 -storepass:env ANDROID_SIGNING_PASSWORD | sed -n 's/^Alias name: //p')
+          test -n "$alias_name"
+          export ANDROID_SIGNING_ALIAS="$alias_name"
+          version=$(sed -n 's/^version: \([^+]*\).*/\1/p' pubspec.yaml)
+          flutter build apk --release --no-pub --build-number="$GITHUB_RUN_NUMBER" --dart-define=APP_VERSION="$version"
+          signer=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)
+          "$signer" verify --print-certs build/app/outputs/flutter-apk/app-release.apk | tee "$RUNNER_TEMP/signer.txt"
+          grep -qi 'certificate SHA-256 digest: 8ad3a563fa7b59063d6df49a92aaf9a7ef036d0a44602bdd4dce6ad2cdab62df' "$RUNNER_TEMP/signer.txt"
+      - if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        run: |
           cp build/app/outputs/flutter-apk/app-release.apk Zuoyetie-Android.apk
           sha256sum Zuoyetie-Android.apk > SHA256SUMS
           sha256sum -c SHA256SUMS
       - uses: actions/upload-artifact@v6
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         with:
           name: Zuoyetie-Android
           path: |
