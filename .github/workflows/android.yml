@@ -1,7 +1,7 @@
 name: Android
 on: [push, pull_request, workflow_dispatch]
 permissions:
-  contents: read
+  contents: write
 jobs:
   apk:
     runs-on: ubuntu-24.04
@@ -20,7 +20,7 @@ jobs:
       - run: flutter analyze --no-pub
       - run: flutter test --no-pub
       - name: Build signed Android APK
-        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        if: (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) && github.event_name != 'pull_request'
         env:
           ANDROID_SIGNING_PFX: ${{ secrets.ANDROID_SIGNING_PFX }}
           ANDROID_SIGNING_PASSWORD: ${{ secrets.ANDROID_SIGNING_PASSWORD }}
@@ -39,15 +39,35 @@ jobs:
           signer=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)
           "$signer" verify --print-certs build/app/outputs/flutter-apk/app-release.apk | tee "$RUNNER_TEMP/signer.txt"
           grep -qi 'certificate SHA-256 digest: 8ad3a563fa7b59063d6df49a92aaf9a7ef036d0a44602bdd4dce6ad2cdab62df' "$RUNNER_TEMP/signer.txt"
-      - if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+      - if: (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) && github.event_name != 'pull_request'
         run: |
           cp build/app/outputs/flutter-apk/app-release.apk Zuoyetie-Android.apk
           sha256sum Zuoyetie-Android.apk > SHA256SUMS
           sha256sum -c SHA256SUMS
       - uses: actions/upload-artifact@v6
-        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        if: (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) && github.event_name != 'pull_request'
         with:
           name: Zuoyetie-Android
           path: |
             Zuoyetie-Android.apk
             SHA256SUMS
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          ver="${tag#v}"
+          grep -Fq "version: $ver+" pubspec.yaml
+          sha256sum -c SHA256SUMS
+          cat > release-notes.md <<'EOF'
+          ## 作业帖 Android v1.1.0
+
+          - **新增「缺交登记」查看页**：顶部新增「作业看板 / 缺交登记」分段切换，云端同步电脑端登记的全班缺交名单与当日请假名单。
+          - **复用日期切换查看每日情况**：支持左右翻日或选择任意日期查看对应日期的应交人数、请假人数、缺交人次与每项作业缺交座号；首次切换至缺交页自动默认定位至昨日（周一默认上周五）。
+          - **窄屏排版优化**：修复小屏手机下请假卡片标题行溢出问题，提升手机端浏览流畅度。
+          EOF
+          gh release create "$tag" --verify-tag --latest --title "作业帖 Android $tag" \
+            --notes-file release-notes.md \
+            Zuoyetie-Android.apk SHA256SUMS
