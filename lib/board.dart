@@ -33,6 +33,68 @@ class Board {
     for (final entry in (data['days'][keyFor(date)] as Map? ?? {}).entries)
       entry.key: List<Json>.from(entry.value),
   };
+
+  Json get _checkin => data['checkin'] is Map
+      ? Map<String, dynamic>.from(data['checkin'] as Map)
+      : const <String, dynamic>{};
+
+  int get seatCount {
+    final raw = _checkin['seatCount'];
+    final n = raw is num ? raw.toInt() : 50;
+    return n.clamp(1, 200);
+  }
+
+  List<int> get excludedSeats => _cleanSeats(_checkin['excludedSeats'], seatCount);
+
+  int get activeSeatCount => (seatCount - excludedSeats.length).clamp(0, seatCount);
+
+  Json _checkinDay(DateTime date) {
+    final days = _checkin['days'];
+    if (days is! Map) return const <String, dynamic>{};
+    final raw = days[keyFor(date)];
+    return raw is Map
+        ? Map<String, dynamic>.from(raw)
+        : const <String, dynamic>{};
+  }
+
+  List<int> leaveSeatsFor(DateTime date) {
+    final excluded = excludedSeats.toSet();
+    return _cleanSeats(_checkinDay(date)['leaveSeats'], seatCount)
+        .where((s) => !excluded.contains(s))
+        .toList();
+  }
+
+  List<int> missingSeatsFor(DateTime date, String itemId) {
+    final rawMissing = _checkinDay(date)['missing'];
+    if (rawMissing is! Map) return const <int>[];
+    final excluded = excludedSeats.toSet();
+    final leave = leaveSeatsFor(date).toSet();
+    return _cleanSeats(rawMissing[itemId], seatCount)
+        .where((s) => !excluded.contains(s) && !leave.contains(s))
+        .toList();
+  }
+
+  bool hasCheckinFor(DateTime date) {
+    if (leaveSeatsFor(date).isNotEmpty) return true;
+    final lists = day(date);
+    for (final items in lists.values) {
+      for (final item in items) {
+        final id = (item['id'] ?? '').toString();
+        if (id.isNotEmpty && missingSeatsFor(date, id).isNotEmpty) return true;
+      }
+    }
+    return false;
+  }
+
+  static List<int> _cleanSeats(dynamic raw, int maxSeat) {
+    if (raw is! List) return const <int>[];
+    final out = <int>{};
+    for (final v in raw) {
+      final n = v is num ? v.toInt() : int.tryParse(v?.toString() ?? '');
+      if (n != null && n >= 1 && n <= maxSeat) out.add(n);
+    }
+    return out.toList()..sort();
+  }
 }
 
 class SyncError implements Exception {

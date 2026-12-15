@@ -45,7 +45,17 @@ class App extends StatelessWidget {
 }
 
 class Home extends StatefulWidget {
-  const Home({super.key});
+  const Home({
+    super.key,
+    this.initialBoard,
+    this.initialDate,
+    this.initialTab = 0,
+  });
+
+  final Board? initialBoard;
+  final DateTime? initialDate;
+  final int initialTab;
+
   @override
   State<Home> createState() => _Home();
 }
@@ -54,7 +64,8 @@ class _Home extends State<Home> with WidgetsBindingObserver {
   final address = TextEditingController(), code = TextEditingController();
   Classroom? room;
   Board? board;
-  DateTime date = DateUtils.dateOnly(DateTime.now());
+  late DateTime date = widget.initialDate ?? DateUtils.dateOnly(DateTime.now());
+  late int viewTab = widget.initialTab; // 0 = 作业看板, 1 = 缺交登记
   Timer? timer;
   bool busy = false, loading = true, visible = true, adding = false;
   String? warning;
@@ -64,7 +75,13 @@ class _Home extends State<Home> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    restore();
+    if (widget.initialBoard != null) {
+      board = widget.initialBoard;
+      loading = false;
+      updated = '刚刚';
+    } else {
+      restore();
+    }
     timer = Timer.periodic(const Duration(seconds: 30), (_) {
       if (visible && room != null && !adding) refresh();
     });
@@ -266,6 +283,20 @@ class _Home extends State<Home> with WidgetsBindingObserver {
     final today = DateUtils.isSameDay(date, DateTime.now());
     final lists = data.day(date);
     final count = lists.values.fold(0, (n, l) => n + l.length);
+    final leaveSeats = data.leaveSeatsFor(date);
+    var missingCount = 0;
+    for (final items in lists.values) {
+      for (final item in items) {
+        final id = (item['id'] ?? '').toString();
+        if (id.isNotEmpty) {
+          missingCount += data.missingSeatsFor(date, id).length;
+        }
+      }
+    }
+    final expectedCount = (data.activeSeatCount - leaveSeats.length).clamp(
+      0,
+      data.activeSeatCount,
+    );
     return Scaffold(
       appBar: AppBar(
         title: const Text('作业帖', style: TextStyle(fontWeight: FontWeight.w900)),
@@ -341,7 +372,9 @@ class _Home extends State<Home> with WidgetsBindingObserver {
                         ],
                       ),
                       Text(
-                        '${today ? "今天" : date.year.toString() + " 年"}  ·  ${lists.length} 科  $count 项作业',
+                        viewTab == 0
+                            ? '${today ? "今天" : "${date.year} 年"}  ·  ${lists.length} 科  $count 项作业'
+                            : '应交 $expectedCount 人  ·  请假 ${leaveSeats.length} 人  ·  缺交 $missingCount 人次',
                         style: const TextStyle(color: Color(0xffb9e4c8)),
                       ),
                       if (!today)
@@ -358,70 +391,337 @@ class _Home extends State<Home> with WidgetsBindingObserver {
                   ),
                 ),
               ),
-              if (count == 0)
-                const Padding(
-                  padding: EdgeInsets.symmetric(vertical: 60),
-                  child: Column(
-                    children: [
-                      Icon(Icons.task_alt, size: 44, color: green),
-                      SizedBox(height: 12),
-                      Text('这一天还没有作业'),
-                    ],
+              const SizedBox(height: 12),
+              SegmentedButton<int>(
+                showSelectedIcon: false,
+                segments: <ButtonSegment<int>>[
+                  const ButtonSegment<int>(
+                    value: 0,
+                    icon: Icon(Icons.menu_book_rounded, size: 18),
+                    label: Text('作业列表'),
                   ),
+                  ButtonSegment<int>(
+                    value: 1,
+                    icon: const Icon(Icons.fact_check_rounded, size: 18),
+                    label: Text(
+                      missingCount > 0 || leaveSeats.isNotEmpty
+                          ? '缺交登记 ($missingCount)'
+                          : '缺交登记',
+                    ),
+                  ),
+                ],
+                selected: <int>{viewTab},
+                onSelectionChanged: (v) => setState(() => viewTab = v.first),
+              ),
+              if (viewTab == 1) ...[
+                _buildCheckinView(
+                  data: data,
+                  lists: lists,
+                  leaveSeats: leaveSeats,
+                  expectedCount: expectedCount,
+                  missingCount: missingCount,
                 ),
-              for (final group in lists.entries)
-                Container(
-                  margin: const EdgeInsets.only(top: 14),
-                  padding: const EdgeInsets.all(20),
-                  decoration: BoxDecoration(
-                    color: Colors.white,
-                    borderRadius: BorderRadius.circular(22),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      Text(
-                        data.names[group.key] ?? group.key,
-                        style: const TextStyle(
-                          color: green,
-                          fontWeight: FontWeight.w800,
-                          fontSize: 19,
-                        ),
-                      ),
-                      for (final item in group.value) ...[
-                        const Divider(height: 24, color: paper),
-                        Text(
-                          [item['book'], item['detail'], item['lessonTitle']]
-                              .whereType<String>()
-                              .where((v) => v.isNotEmpty)
-                              .join('  '),
-                          style: const TextStyle(
-                            fontSize: 17,
-                            fontWeight: FontWeight.w600,
-                            color: ink,
-                          ),
-                        ),
-                        if ((item['due'] ?? '') != '')
-                          Text(
-                            item['due'],
-                            style: const TextStyle(color: Color(0xffad4e11)),
-                          ),
-                        if ((item['note'] ?? '') != '') Text(item['note']),
+              ] else ...[
+                if (count == 0)
+                  const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 60),
+                    child: Column(
+                      children: [
+                        Icon(Icons.task_alt, size: 44, color: green),
+                        SizedBox(height: 12),
+                        Text('这一天还没有作业'),
                       ],
-                    ],
+                    ),
                   ),
-                ),
+                for (final group in lists.entries)
+                  Container(
+                    margin: const EdgeInsets.only(top: 14),
+                    padding: const EdgeInsets.all(20),
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      borderRadius: BorderRadius.circular(22),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Text(
+                          data.names[group.key] ?? group.key,
+                          style: const TextStyle(
+                            color: green,
+                            fontWeight: FontWeight.w800,
+                            fontSize: 19,
+                          ),
+                        ),
+                        for (final item in group.value) ...[
+                          const Divider(height: 24, color: paper),
+                          Text(
+                            [item['book'], item['detail'], item['lessonTitle']]
+                                .whereType<String>()
+                                .where((v) => v.isNotEmpty)
+                                .join('  '),
+                            style: const TextStyle(
+                              fontSize: 17,
+                              fontWeight: FontWeight.w600,
+                              color: ink,
+                            ),
+                          ),
+                          if ((item['due'] ?? '') != '')
+                            Text(
+                              item['due'],
+                              style: const TextStyle(color: Color(0xffad4e11)),
+                            ),
+                          if ((item['note'] ?? '') != '') Text(item['note']),
+                          if ((item['id'] ?? '').toString().isNotEmpty &&
+                              data
+                                  .missingSeatsFor(date, item['id'].toString())
+                                  .isNotEmpty)
+                            Padding(
+                              padding: const EdgeInsets.only(top: 8),
+                              child: _missingStrip(
+                                data.missingSeatsFor(
+                                  date,
+                                  item['id'].toString(),
+                                ),
+                              ),
+                            ),
+                        ],
+                      ],
+                    ),
+                  ),
+              ],
             ],
           ),
         ),
       ),
-      floatingActionButton: FloatingActionButton.extended(
-        backgroundColor: green,
-        foregroundColor: Colors.white,
-        onPressed: add,
-        icon: const Icon(Icons.add),
-        label: const Text('新增作业'),
+      floatingActionButton: viewTab == 0
+          ? FloatingActionButton.extended(
+              backgroundColor: green,
+              foregroundColor: Colors.white,
+              onPressed: add,
+              icon: const Icon(Icons.add),
+              label: const Text('新增作业'),
+            )
+          : null,
+    );
+  }
+
+  Widget _missingStrip(List<int> seats) => Container(
+    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+    decoration: BoxDecoration(
+      color: const Color(0xfffff0ee),
+      borderRadius: BorderRadius.circular(10),
+    ),
+    child: Text(
+      '缺交 ${seats.length} 人：${seats.map((s) => '$s号').join('、')}',
+      style: const TextStyle(
+        color: Color(0xffc0392b),
+        fontSize: 13,
+        fontWeight: FontWeight.w700,
       ),
+    ),
+  );
+
+  Widget _buildCheckinView({
+    required Board data,
+    required Map<String, List<Json>> lists,
+    required List<int> leaveSeats,
+    required int expectedCount,
+    required int missingCount,
+  }) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        // Leave & Class Summary Card
+        Container(
+          margin: const EdgeInsets.only(top: 14),
+          padding: const EdgeInsets.all(18),
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(22),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  const Icon(
+                    Icons.event_busy_rounded,
+                    color: Color(0xffc97a00),
+                    size: 20,
+                  ),
+                  const SizedBox(width: 8),
+                  const Text(
+                    '当日请假人员',
+                    style: TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.w800,
+                      color: ink,
+                    ),
+                  ),
+                  const Spacer(),
+                  Text(
+                    '参与 ${data.activeSeatCount} 人 · 应交 $expectedCount 人',
+                    style: const TextStyle(
+                      fontSize: 12.5,
+                      color: Color(0xff526b64),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              if (leaveSeats.isEmpty)
+                const Text(
+                  '当日无人请假',
+                  style: TextStyle(color: Color(0xff526b64)),
+                )
+              else
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    for (final seat in leaveSeats)
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 4,
+                        ),
+                        decoration: BoxDecoration(
+                          color: const Color(0xfffff4dc),
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: Text(
+                          '$seat号',
+                          style: const TextStyle(
+                            color: Color(0xff9a5b00),
+                            fontWeight: FontWeight.w800,
+                            fontSize: 13,
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+            ],
+          ),
+        ),
+        if (lists.isEmpty)
+          const Padding(
+            padding: EdgeInsets.symmetric(vertical: 48),
+            child: Column(
+              children: [
+                Icon(Icons.assignment_outlined, size: 42, color: green),
+                SizedBox(height: 10),
+                Text('这一天没有可查看的作业登记'),
+              ],
+            ),
+          ),
+        for (final group in lists.entries)
+          Container(
+            margin: const EdgeInsets.only(top: 14),
+            padding: const EdgeInsets.all(18),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(22),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  data.names[group.key] ?? group.key,
+                  style: const TextStyle(
+                    color: green,
+                    fontWeight: FontWeight.w800,
+                    fontSize: 18,
+                  ),
+                ),
+                for (final item in group.value) ...[
+                  const Divider(height: 22, color: paper),
+                  Builder(
+                    builder: (context) {
+                      final id = (item['id'] ?? '').toString();
+                      final missing = id.isEmpty
+                          ? const <int>[]
+                          : data.missingSeatsFor(date, id);
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  [item['book'], item['detail']]
+                                      .whereType<String>()
+                                      .where((v) => v.isNotEmpty)
+                                      .join('  '),
+                                  style: const TextStyle(
+                                    fontSize: 16,
+                                    fontWeight: FontWeight.w700,
+                                    color: ink,
+                                  ),
+                                ),
+                              ),
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 9,
+                                  vertical: 3,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: missing.isEmpty
+                                      ? const Color(0xffe7f7ee)
+                                      : const Color(0xffffecea),
+                                  borderRadius: BorderRadius.circular(999),
+                                ),
+                                child: Text(
+                                  missing.isEmpty
+                                      ? '全员已交'
+                                      : '缺交 ${missing.length} 人',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w800,
+                                    color: missing.isEmpty
+                                        ? const Color(0xff1e8449)
+                                        : const Color(0xffc0392b),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          if (missing.isNotEmpty) ...[
+                            const SizedBox(height: 8),
+                            Wrap(
+                              spacing: 6,
+                              runSpacing: 6,
+                              children: [
+                                for (final seat in missing)
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 9,
+                                      vertical: 4,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: const Color(0xffffecea),
+                                      borderRadius: BorderRadius.circular(999),
+                                    ),
+                                    child: Text(
+                                      '$seat号',
+                                      style: const TextStyle(
+                                        color: Color(0xffc0392b),
+                                        fontWeight: FontWeight.w800,
+                                        fontSize: 13,
+                                      ),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ],
+                        ],
+                      );
+                    },
+                  ),
+                ],
+              ],
+            ),
+          ),
+      ],
     );
   }
 
