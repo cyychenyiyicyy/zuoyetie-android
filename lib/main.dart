@@ -550,20 +550,29 @@ class _Home extends State<Home> with WidgetsBindingObserver {
                     size: 20,
                   ),
                   const SizedBox(width: 8),
-                  const Text(
-                    '当日请假人员',
-                    style: TextStyle(
-                      fontSize: 16,
-                      fontWeight: FontWeight.w800,
-                      color: ink,
+                  const Expanded(
+                    child: Text(
+                      '当日请假人员',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w800,
+                        color: ink,
+                      ),
                     ),
                   ),
-                  const Spacer(),
-                  Text(
-                    '参与 ${data.activeSeatCount} 人 · 应交 $expectedCount 人',
-                    style: const TextStyle(
-                      fontSize: 12.5,
-                      color: Color(0xff526b64),
+                  const SizedBox(width: 8),
+                  Flexible(
+                    child: Text(
+                      '参与 ${data.activeSeatCount} · 应交 $expectedCount',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      textAlign: TextAlign.end,
+                      style: const TextStyle(
+                        fontSize: 12.5,
+                        color: Color(0xff526b64),
+                      ),
                     ),
                   ),
                 ],
