@@ -1,7 +1,16 @@
-# 作业帖 Android
+# 作业帖 Android · Zuoyetie Android v2.0
 
-[桌面主项目](https://github.com/cyychenyiyicyy/zuoyetie) 的独立 Flutter 客户端。安装后输入与教室电脑相同的 [服务端](https://github.com/cyychenyiyicyy/zuoyetie-server) HTTPS 地址及授权码即可按日期查看、新增作业。需要网络，不使用 Git 仓库储存数据。
+[作业帖桌面端](https://github.com/cyychenyiyicyy/zuoyetie) 与 [作业帖集控服务器](https://github.com/cyychenyiyicyy/zuoyetie-server) 的配套 Android 客户端，让教师与家长在手机上随时查看各班每日作业、校园公告与作业缺交登记。
 
-地址和授权码由 Android 安全存储保管。切换班级请先断开连接。前台每 30 秒刷新，支持下拉刷新。网络失败时保留已加载的页面和未提交的表单，保存成功后才关闭。重复提交同一个请求不会生成副本。
+## v2.0 核心升级
 
-GitHub Actions 使用 Flutter 3.50.1 构建并上传 APK 和 SHA256SUMS。[下载最新版 APK](https://github.com/cyychenyiyicyy/zuoyetie-android/releases/latest/download/Zuoyetie-Android.apk)。应用在连接页和首页菜单均支持「检查更新」。下载安装包时核对 GitHub 提供的 SHA-256，再由系统文件选择器保存，打开 APK 即可更新。正式版采用固定签名，首次从旧调试签名预览版切换时需要先卸载，卸载会清除本机连接信息，请先记下地址与授权码。MIT 许可证和依赖许可在应用菜单中可查。
+- **全面支持集控多班与分权码**：支持连接集控服务器自动发现学校名称与公开班级，支持通过班级**只读码**（查看完整作业与缺交）或**编辑码**（手机端新增/编辑/删除作业、直接登记缺交与请假）无缝同步。
+- **支持校园局域网 HTTP 与公网 HTTPS**：不再强制仅限 HTTPS，校内局域网部署的集控服务器可直接连接，同时信任用户导入的校园 CA 证书。
+- **SSE 实时同步 + ETag 304 省电节能**：优先走集控服务器实时事件流推送，弱网降级为带 ETag 304 的轻量校验，彻底告别 30 秒全量拉取。
+- **真实缺交状态与零点翻日**：清晰区分「未登记」「全员已交」「缺交 N 人」；零点自动翻页到新一天，班级归档/删除时给出明确提示。
+- **全新启动动画**：内置与桌面端一致的四阶段品牌启动动画（通知帖 → 课表帖 → 公告帖 → 作业帖）。
+
+## 开源许可证
+
+- **v2.0.0 及以后版本**：本仓库采用 **[GNU General Public License v3.0 (GPL-3.0)](LICENSE)**，并附带 **[插件例外条款 (PLUGIN-EXCEPTION.md)](PLUGIN-EXCEPTION.md)**（第三方插件不受 GPL 传染）。
+- **v1.x 历史版本**：`v1.1.0` 及以前历史版本永久保持 MIT 许可证。

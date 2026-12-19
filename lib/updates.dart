@@ -7,19 +7,21 @@ import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:material_ui/material_ui.dart';
 
-const currentVersion = String.fromEnvironment(
+const String currentVersion = String.fromEnvironment(
   'APP_VERSION',
-  defaultValue: '1.1.0',
+  defaultValue: '2.0.0',
 );
-const project = 'cyychenyiyicyy/zuoyetie-android';
-const apkName = 'Zuoyetie-Android.apk';
-const _storage = MethodChannel('zuoyetie/download');
-const _deadline = Duration(seconds: 30);
+const String project = 'cyychenyiyicyy/zuoyetie-android';
+const String apkName = 'Zuoyetie-Android.apk';
+const MethodChannel _storage = MethodChannel('zuoyetie/download');
+const Duration _deadline = Duration(seconds: 30);
 
 List<int> parts(String value) {
-  if (!RegExp(r'^\d+\.\d+\.\d+$').hasMatch(value))
+  final String clean = value.split('+').first.split('-').first.trim();
+  if (!RegExp(r'^\d+\.\d+\.\d+$').hasMatch(clean)) {
     throw const FormatException('版本号无效');
-  return value.split('.').map(int.parse).toList();
+  }
+  return clean.split('.').map(int.parse).toList();
 }
 
 class Upgrade {
@@ -27,21 +29,22 @@ class Upgrade {
   final String version, hash;
   final Uri url;
   final int size;
+
   static Upgrade? parse(Map<String, dynamic> release, String current) {
     if (release['draft'] == true || release['prerelease'] == true) return null;
-    final tag = release['tag_name'] as String;
-    final version = tag.replaceFirst(RegExp('^v'), '');
-    final target = parts(version), local = parts(current);
+    final String tag = release['tag_name'] as String;
+    final String version = tag.replaceFirst(RegExp('^v'), '');
+    final List<int> target = parts(version), local = parts(current);
     for (int i = 0; i < 3; i++) {
       if (target[i] > local[i]) break;
       if (target[i] < local[i] || i == 2) return null;
     }
-    final apk = (release['assets'] as List).singleWhere(
-      (v) => v['name'] == apkName,
+    final dynamic apk = (release['assets'] as List<dynamic>).singleWhere(
+      (dynamic v) => v is Map<dynamic, dynamic> && v['name'] == apkName,
     );
-    final link = apk['browser_download_url'];
-    final digest = apk['digest'] as String;
-    final size = apk['size'] as int;
+    final String link = apk['browser_download_url'] as String;
+    final String digest = apk['digest'] as String;
+    final int size = apk['size'] as int;
     if (link != 'https://github.com/$project/releases/download/$tag/$apkName' ||
         !RegExp(r'^sha256:[a-f0-9]{64}$').hasMatch(digest) ||
         size <= 0 ||
@@ -56,15 +59,15 @@ class Upgrade {
     File file,
     void Function(double) progress,
   ) async {
-    final response = await client
+    final http.StreamedResponse response = await client
         .send(http.Request('GET', url))
         .timeout(_deadline);
-    if (response.statusCode != 200) throw HttpException('下载失败');
-    var total = 0;
-    final sink = file.openWrite();
+    if (response.statusCode != 200) throw const HttpException('下载失败');
+    int total = 0;
+    final IOSink sink = file.openWrite();
     try {
       await sink.addStream(
-        response.stream.timeout(_deadline).map((chunk) {
+        response.stream.timeout(_deadline).map((List<int> chunk) {
           total += chunk.length;
           if (total > size) throw const FormatException('安装包大小异常');
           progress(total / size);
@@ -74,9 +77,10 @@ class Upgrade {
     } finally {
       await sink.close();
     }
+    // Mandatory SHA-256 verification before saving APK (F3)
     if (total != size ||
         (await sha256.bind(file.openRead()).first).toString() != hash) {
-      throw const FormatException('校验失败，未保存安装包');
+      throw const FormatException('SHA-256 校验失败，未保存安装包');
     }
   }
 }
@@ -94,15 +98,16 @@ class _UpdateDialog extends StatefulWidget {
 }
 
 class _UpdateState extends State<_UpdateDialog> {
-  final client = http.Client();
+  final http.Client client = http.Client();
   Upgrade? update;
   bool busy = true, retry = false;
   double? progress;
   String message = '正在检查更新…';
+
   @override
   void initState() {
     super.initState();
-    check();
+    unawaited(check());
   }
 
   @override
@@ -118,23 +123,23 @@ class _UpdateState extends State<_UpdateDialog> {
       message = '正在检查更新…';
     });
     try {
-      final res = await client
+      final http.Response res = await client
           .get(
             Uri.https('api.github.com', '/repos/$project/releases/latest'),
-            headers: {
+            headers: const <String, String>{
               'Accept': 'application/vnd.github+json',
-              'User-Agent': 'Zuoyetie-Android',
+              'User-Agent': 'Zuoyetie-Android/2.0.0',
             },
           )
           .timeout(_deadline);
-      if (res.statusCode != 200) throw HttpException('GitHub 暂不可用');
+      if (res.statusCode != 200) throw const HttpException('GitHub 暂不可用');
       update = Upgrade.parse(
-        jsonDecode(utf8.decode(res.bodyBytes)),
+        Map<String, dynamic>.from(jsonDecode(utf8.decode(res.bodyBytes)) as Map<dynamic, dynamic>),
         currentVersion,
       );
       message = update == null
           ? '已是最新版本。'
-          : '发现新版本 ${update!.version}（${(update!.size / 1048576).toStringAsFixed(1)} MB）。下载并校验后可选择保存位置。';
+          : '发现新版本 ${update!.version}（${(update!.size / 1048576).toStringAsFixed(1)} MB）。下载并校验 SHA-256 后可选择保存位置。';
     } catch (_) {
       retry = true;
       message = '暂时无法检查更新，请稍后重试。';
@@ -143,26 +148,27 @@ class _UpdateState extends State<_UpdateDialog> {
   }
 
   Future<void> save() async {
-    final target = update!;
+    final Upgrade target = update!;
     setState(() {
       busy = true;
       progress = 0;
-      message = '正在下载…';
+      message = '正在下载并校验…';
     });
     Directory? dir;
     try {
       dir = await Directory.systemTemp.createTemp('zyt-');
-      final file = File('${dir.path}/$apkName');
-      await target.download(client, file, (value) {
-        if (mounted && (value - (progress ?? 0) >= 0.01 || value == 1))
+      final File file = File('${dir.path}/$apkName');
+      await target.download(client, file, (double value) {
+        if (mounted && (value - (progress ?? 0) >= 0.01 || value == 1)) {
           setState(() => progress = value);
+        }
       });
       if (!mounted) return;
       setState(() {
-        message = '校验通过，请选择保存位置。';
+        message = 'SHA-256 校验通过，请选择保存位置。';
         progress = null;
       });
-      final saved = await _storage.invokeMethod<bool>('save', {
+      final bool? saved = await _storage.invokeMethod<bool>('save', <String, String>{
         'path': file.path,
         'name': 'Zuoyetie-${target.version}.apk',
       });
@@ -181,14 +187,15 @@ class _UpdateState extends State<_UpdateDialog> {
         try {
           await dir.delete(recursive: true);
         } on FileSystemException {
-          /* Android also clears this private cache. */
+          // Android clears private cache automatically.
         }
       }
-      if (mounted)
+      if (mounted) {
         setState(() {
           busy = false;
           progress = null;
         });
+      }
     }
   }
 
@@ -198,17 +205,17 @@ class _UpdateState extends State<_UpdateDialog> {
     content: Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
+      children: <Widget>[
         const Text('当前版本 $currentVersion'),
         const SizedBox(height: 12),
         Text(message),
-        if (busy) ...[
+        if (busy) ...<Widget>[
           const SizedBox(height: 16),
           LinearProgressIndicator(value: progress),
         ],
       ],
     ),
-    actions: [
+    actions: <Widget>[
       TextButton(
         onPressed: () => Navigator.pop(context),
         child: Text(busy ? '取消' : '关闭'),

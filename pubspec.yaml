@@ -1,7 +1,7 @@
 name: zuoyetie
-description: 作业帖 Android 班级作业助手
+description: 作业帖 Android 班级作业与集控助手
 publish_to: none
-version: 1.1.0+4
+version: 2.0.0+20
 environment:
   sdk: ^3.13.0
 dependencies:
@@ -20,4 +20,6 @@ flutter:
   uses-material-design: true
   assets:
     - assets/logo.png
+    - assets/author_avatar.png
     - assets/LICENSE
+    - assets/PLUGIN-EXCEPTION.md

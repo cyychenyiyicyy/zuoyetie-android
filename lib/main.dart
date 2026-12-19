@@ -1,19 +1,21 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math';
 
-import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
-
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:material_ui/material_ui.dart';
 
 import 'board.dart';
+import 'splash_overlay.dart';
 import 'updates.dart';
 
 void main() => runApp(const App());
-const green = Color(0xff176552);
-const ink = Color(0xff143831);
-const paper = Color(0xfff4f7f5);
-const store = FlutterSecureStorage();
+
+const Color green = Color(0xff176552);
+const Color ink = Color(0xff143831);
+const Color paper = Color(0xfff4f7f5);
+const FlutterSecureStorage store = FlutterSecureStorage();
 
 class App extends StatelessWidget {
   const App({super.key});
@@ -22,7 +24,7 @@ class App extends StatelessWidget {
     debugShowCheckedModeBanner: false,
     title: '作业帖',
     locale: const Locale('zh', 'CN'),
-    supportedLocales: const [Locale('zh', 'CN')],
+    supportedLocales: const <Locale>[Locale('zh', 'CN')],
     localizationsDelegates: GlobalMaterialLocalizations.delegates,
     theme: ThemeData(
       colorScheme: ColorScheme.fromSeed(seedColor: green, primary: green),
@@ -50,25 +52,43 @@ class Home extends StatefulWidget {
     this.initialBoard,
     this.initialDate,
     this.initialTab = 0,
+    this.skipSplash,
   });
 
   final Board? initialBoard;
   final DateTime? initialDate;
   final int initialTab;
+  final bool? skipSplash;
 
   @override
   State<Home> createState() => _Home();
 }
 
 class _Home extends State<Home> with WidgetsBindingObserver {
-  final address = TextEditingController(), code = TextEditingController();
+  final TextEditingController address = TextEditingController();
+  final TextEditingController code = TextEditingController();
   Classroom? room;
   Board? board;
+  String orgName = '作业帖';
+  String className = '';
+  List<AnnouncementItem> announcements = const <AnnouncementItem>[];
+  List<ClassSummary> discoveredClasses = const <ClassSummary>[];
+  String? selectedClassId;
+  bool discovering = false;
+  String role = 'public';
+
   late DateTime date = widget.initialDate ?? DateUtils.dateOnly(DateTime.now());
-  late int viewTab = widget.initialTab; // 0 = 作业看板, 1 = 缺交登记
-  Timer? timer;
+  late DateTime _lastToday = DateUtils.dateOnly(DateTime.now());
+  late int viewTab = widget.initialTab;
+  late bool _showSplash = !(widget.skipSplash ?? (widget.initialBoard != null));
+
+  Timer? _midnightTimer;
+  Timer? _fallbackSyncTimer;
+  StreamSubscription<String>? _sseSub;
+  bool _sseActive = false;
   bool busy = false, loading = true, visible = true, adding = false;
   String? warning;
+  bool _classMissing = false;
   String updated = '';
 
   @override
@@ -78,23 +98,57 @@ class _Home extends State<Home> with WidgetsBindingObserver {
     if (widget.initialBoard != null) {
       board = widget.initialBoard;
       loading = false;
+      role = 'edit';
       updated = '刚刚';
     } else {
-      restore();
+      unawaited(restore());
     }
-    timer = Timer.periodic(const Duration(seconds: 30), (_) {
-      if (visible && room != null && !adding) refresh();
+    // M9: Midnight auto-rollover check every 30s
+    _midnightTimer = Timer.periodic(const Duration(seconds: 30), (_) {
+      final DateTime nowDay = DateUtils.dateOnly(DateTime.now());
+      if (!DateUtils.isSameDay(nowDay, _lastToday)) {
+        if (DateUtils.isSameDay(date, _lastToday) && mounted) {
+          setState(() => date = nowDay);
+        }
+        _lastToday = nowDay;
+      }
+    });
+    // M14: Lightweight ETag 304 fallback ONLY when SSE stream is disconnected (60s + jitter)
+    final int fallbackSec = 60 + Random().nextInt(15);
+    _fallbackSyncTimer = Timer.periodic(Duration(seconds: fallbackSec), (_) {
+      if (visible && room != null && !adding && !_sseActive) {
+        unawaited(refresh(silent: true));
+      }
     });
   }
 
   Future<void> restore() async {
     try {
-      final raw = await store.read(key: 'room');
-      if (raw != null && mounted) {
-        final pair = jsonDecode(raw);
-        address.text = pair[0];
-        code.text = pair[1];
+      final String? rawV2 = await store.read(key: 'room_v2');
+      if (rawV2 != null && mounted) {
+        final Json cfg = Map<String, dynamic>.from(jsonDecode(rawV2) as Map<dynamic, dynamic>);
+        address.text = (cfg['address'] ?? '').toString();
+        code.text = (cfg['code'] ?? '').toString();
+        selectedClassId = (cfg['classId'] ?? '').toString().isEmpty ? null : cfg['classId'].toString();
+        room = Classroom(
+          address.text.trim(),
+          code.text.trim(),
+          classId: selectedClassId ?? '',
+          className: (cfg['className'] ?? '').toString(),
+          orgName: (cfg['orgName'] ?? '作业帖').toString(),
+          sessionToken: (cfg['sessionToken'] ?? '').toString(),
+          role: (cfg['role'] ?? 'public').toString(),
+          useCentralV2: cfg['useCentralV2'] == true,
+        );
         await refresh();
+      } else {
+        final String? raw = await store.read(key: 'room');
+        if (raw != null && mounted) {
+          final List<dynamic> pair = jsonDecode(raw) as List<dynamic>;
+          address.text = pair[0].toString();
+          code.text = pair[1].toString();
+          await refresh();
+        }
       }
     } catch (_) {
       warning = '无法读取连接信息，请重新输入';
@@ -105,12 +159,46 @@ class _Home extends State<Home> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     visible = state == AppLifecycleState.resumed;
-    if (visible && room != null && !adding) refresh();
+    if (visible && room != null && !adding) {
+      unawaited(refresh(silent: true));
+      _startSse();
+    } else if (!visible) {
+      _stopSse();
+    }
+  }
+
+  void _stopSse() {
+    unawaited(_sseSub?.cancel());
+    _sseSub = null;
+    _sseActive = false;
+  }
+
+  void _startSse() {
+    _stopSse();
+    final Classroom? r = room;
+    if (r == null || !r.useCentralV2 || r.classId.isEmpty || !visible) return;
+    _sseActive = true;
+    _sseSub = r.openSseEvents().listen(
+      (String ev) {
+        if (ev == 'homework' || ev == 'announcements' || ev == 'policy') {
+          if (!adding && mounted) unawaited(refresh(silent: true));
+        }
+      },
+      onError: (_) {
+        _sseActive = false;
+      },
+      onDone: () {
+        _sseActive = false;
+      },
+      cancelOnError: true,
+    );
   }
 
   @override
   void dispose() {
-    timer?.cancel();
+    _midnightTimer?.cancel();
+    _fallbackSyncTimer?.cancel();
+    _stopSse();
     room?.client.close();
     address.dispose();
     code.dispose();
@@ -118,49 +206,324 @@ class _Home extends State<Home> with WidgetsBindingObserver {
     super.dispose();
   }
 
+  // L9: Always accept fresh server board (handles backup restores & class switches even if revision decreased!)
   void accept(Board data) {
-    if (board == null || data.revision >= board!.revision) board = data;
+    board = data;
     warning = null;
+    _classMissing = false;
     updated = TimeOfDay.now().format(context);
   }
 
-  Future<void> refresh() async {
-    if (busy) return;
-    final target = room ?? Classroom(address.text.trim(), code.text.trim());
-    setState(() => busy = true);
+  Future<void> discoverServer() async {
+    if (discovering || address.text.trim().isEmpty) return;
+    setState(() {
+      discovering = true;
+      warning = null;
+    });
     try {
-      final data = await target.fetch();
-      if (room == null)
-        await store.write(
-          key: 'room',
-          value: jsonEncode([target.address, target.code]),
+      final DiscoveryResult info = await Classroom.discover(address.text.trim());
+      if (!mounted) return;
+      setState(() {
+        orgName = info.orgName;
+        discoveredClasses = info.classes;
+        // Never blindly pre-select a class if user hasn't chosen one
+        if (selectedClassId != null && !info.classes.any((ClassSummary c) => c.id == selectedClassId)) {
+          selectedClassId = null;
+        }
+      });
+    } catch (e) {
+      if (mounted) {
+        setState(() => warning = e is SyncError ? e.message : '无法探测集控服务器');
+      }
+    } finally {
+      if (mounted) setState(() => discovering = false);
+    }
+  }
+
+  Future<void> persistRoom(Classroom r) async {
+    await store.write(
+      key: 'room_v2',
+      value: jsonEncode(<String, dynamic>{
+        'address': r.address,
+        'code': r.code,
+        'classId': r.classId,
+        'className': r.className,
+        'orgName': r.orgName,
+        'sessionToken': r.sessionToken,
+        'role': r.role,
+        'useCentralV2': r.useCentralV2,
+      }),
+    );
+  }
+
+  Future<void> refresh({bool silent = false}) async {
+    if (busy) return;
+    final bool isInitialConnect = room == null;
+    final Classroom target = room ??
+        Classroom(
+          address.text.trim(),
+          code.text.trim(),
+          classId: selectedClassId ?? '',
+          useCentralV2: true,
         );
+    if (!silent) setState(() => busy = true);
+    try {
+      BoardSnapshot? snap;
+      if (isInitialConnect || (target.useCentralV2 && target.sessionToken.isEmpty && target.code.trim().isNotEmpty)) {
+        snap = await target.connectAndFetch();
+      } else if (target.useCentralV2 && target.classId.isNotEmpty) {
+        snap = await target.fetchV2Board(force: !silent);
+      } else {
+        final Board legacy = await target.fetch();
+        snap = BoardSnapshot(board: legacy, orgName: target.orgName, className: target.className, role: 'edit', editable: true);
+      }
+      if (isInitialConnect) {
+        await persistRoom(target);
+      }
       if (!mounted) return;
       room = target;
-      accept(data);
+      if (snap != null) {
+        orgName = snap.orgName;
+        className = snap.className;
+        announcements = snap.announcements;
+        role = snap.role;
+        accept(snap.board);
+      } else {
+        warning = null;
+        updated = TimeOfDay.now().format(context);
+      }
+      if (!_sseActive && target.useCentralV2) _startSse();
     } catch (e) {
-      if (room == null) target.client.close();
-      warning = e is SyncError ? e.message : '无法保存连接，请检查设备安全存储';
+      if (isInitialConnect) target.client.close();
+      if (e is SyncError) {
+        warning = e.message;
+        _classMissing = e.classMissing;
+      } else {
+        warning = '无法保存或同步连接，请检查网络与存储权限';
+      }
     } finally {
       if (mounted) setState(() => busy = false);
     }
   }
 
-  Future<void> add() async {
+  Future<void> addOrEditHomework({String? editSubjectId, Json? editItem}) async {
+    final Classroom? r = room;
+    final Board? b = board;
+    if (r == null || b == null) return;
+    if (!r.canEdit) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('当前为只读模式，请断开后使用班级编辑码连接')),
+      );
+      return;
+    }
     adding = true;
-    final result = await showModalBottomSheet<Board>(
+    // L9: Guard empty board.active when all subjects are archived
+    final Map<String, String> subjectMap = b.active.isNotEmpty ? b.active : subjects;
+    final Board? result = await showModalBottomSheet<Board>(
       context: context,
       isScrollControlled: true,
       useSafeArea: true,
       backgroundColor: paper,
-      builder: (_) => Entry(room!, date, board!.active),
+      builder: (_) => Entry(
+        r,
+        date,
+        subjectMap,
+        currentBoard: b,
+        editSubjectId: editSubjectId,
+        editItem: editItem,
+      ),
     );
     adding = false;
     if (result != null && mounted) {
       setState(() => accept(result));
-      ScaffoldMessenger.of(context)
-          .showSnackBar(const SnackBar(content: Text('作业已同步到班级')));
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(editItem != null ? '作业修改已同步' : '作业已同步到班级')),
+      );
     }
+  }
+
+  Future<void> deleteHomework(String subjectId, String itemId) async {
+    final Classroom? r = room;
+    final Board? b = board;
+    if (r == null || b == null || !r.canEdit) return;
+    final Json next = jsonDecode(jsonEncode(b.data)) as Json;
+    final String dk = keyFor(date);
+    final Json? days = next['days'] as Json?;
+    final Json? dayMap = days?[dk] as Json?;
+    final List<dynamic>? list = dayMap?[subjectId] as List<dynamic>?;
+    if (list == null) return;
+    list.removeWhere((dynamic it) => it is Map<dynamic, dynamic> && it['id']?.toString() == itemId);
+    if (list.isEmpty) dayMap!.remove(subjectId);
+    if (dayMap!.isEmpty) days!.remove(dk);
+    setState(() => busy = true);
+    try {
+      final Board saved = await r.putBoard(next);
+      if (mounted) {
+        setState(() => accept(saved));
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('已删除作业')));
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString())));
+      }
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<void> openCheckinEditor(String targetKey, String titleLabel) async {
+    final Classroom? r = room;
+    final Board? b = board;
+    if (r == null || b == null || !r.canEdit) return;
+    final bool isLeave = targetKey == '__leave__';
+    final Set<int> excluded = b.excludedSeats.toSet();
+    final Set<int> leaves = b.leaveSeatsFor(date).toSet();
+    final Set<int> selected = isLeave ? <int>{...leaves} : <int>{...b.missingSeatsFor(date, targetKey)};
+
+    final bool? confirmed = await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      backgroundColor: paper,
+      builder: (BuildContext ctx) => StatefulBuilder(
+        builder: (BuildContext ctx, StateSetter setLocal) => Padding(
+          padding: const EdgeInsets.fromLTRB(18, 16, 18, 22),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              Text(titleLabel, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800, color: ink)),
+              const SizedBox(height: 6),
+              Text(
+                isLeave ? '点选请假座号（请假自动不计入缺交）' : '点选缺交座号；若全员交齐直接点「保存登记」',
+                style: const TextStyle(fontSize: 13, color: Color(0xff526b64)),
+              ),
+              const SizedBox(height: 12),
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 320),
+                child: SingleChildScrollView(
+                  child: Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: <Widget>[
+                      for (int s = 1; s <= b.seatCount; s++)
+                        if (!excluded.contains(s))
+                          FilterChip(
+                            label: Text('$s号${!isLeave && leaves.contains(s) ? ' 假' : ''}'),
+                            selected: selected.contains(s),
+                            onSelected: (!isLeave && leaves.contains(s))
+                                ? null
+                                : (bool on) => setLocal(() {
+                                      if (on) {
+                                        selected.add(s);
+                                      } else {
+                                        selected.remove(s);
+                                      }
+                                    }),
+                          ),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(height: 14),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.end,
+                children: <Widget>[
+                  TextButton(
+                    onPressed: () => setLocal(selected.clear),
+                    child: Text(isLeave ? '清空请假' : '全员已交'),
+                  ),
+                  const SizedBox(width: 8),
+                  FilledButton(
+                    onPressed: () => Navigator.pop(ctx, true),
+                    child: const Text('保存登记'),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+
+    final Json next = jsonDecode(jsonEncode(b.data)) as Json;
+    final Json checkin = next['checkin'] is Map<dynamic, dynamic>
+        ? Map<String, dynamic>.from(next['checkin'] as Map<dynamic, dynamic>)
+        : <String, dynamic>{'seatCount': b.seatCount, 'excludedSeats': b.excludedSeats, 'days': <String, dynamic>{}};
+    final Json cDays = checkin['days'] is Map<dynamic, dynamic>
+        ? Map<String, dynamic>.from(checkin['days'] as Map<dynamic, dynamic>)
+        : <String, dynamic>{};
+    final String dk = keyFor(date);
+    final Json dayRec = cDays[dk] is Map<dynamic, dynamic>
+        ? Map<String, dynamic>.from(cDays[dk] as Map<dynamic, dynamic>)
+        : <String, dynamic>{'leaveSeats': <int>[], 'missing': <String, dynamic>{}, 'registered': <String>[]};
+    final Json missing = dayRec['missing'] is Map<dynamic, dynamic>
+        ? Map<String, dynamic>.from(dayRec['missing'] as Map<dynamic, dynamic>)
+        : <String, dynamic>{};
+    final List<String> registered = dayRec['registered'] is List<dynamic>
+        ? (dayRec['registered'] as List<dynamic>).map((dynamic v) => v.toString()).toList()
+        : <String>[];
+    final List<int> sorted = selected.toList()..sort();
+
+    if (isLeave) {
+      dayRec['leaveSeats'] = sorted;
+      for (final String k in missing.keys.toList()) {
+        final List<int> cleaned = Board.cleanSeats(missing[k], b.seatCount)
+            .where((int s) => !selected.contains(s))
+            .toList();
+        if (cleaned.isEmpty) {
+          missing.remove(k);
+        } else {
+          missing[k] = cleaned;
+        }
+      }
+    } else {
+      if (!registered.contains(targetKey)) registered.add(targetKey);
+      if (sorted.isEmpty) {
+        missing.remove(targetKey);
+      } else {
+        missing[targetKey] = sorted;
+      }
+    }
+    dayRec['missing'] = missing;
+    dayRec['registered'] = registered;
+    cDays[dk] = dayRec;
+    checkin['days'] = cDays;
+    next['checkin'] = checkin;
+
+    setState(() => busy = true);
+    try {
+      final Board saved = await r.putBoard(next);
+      if (mounted) {
+        setState(() => accept(saved));
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('已同步缺交登记')));
+      }
+    } catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString())));
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<void> disconnect() async {
+    setState(() => busy = true);
+    try {
+      _stopSse();
+      await store.delete(key: 'room_v2');
+      await store.delete(key: 'room');
+      room?.client.close();
+      room = null;
+      board = null;
+      announcements = const <AnnouncementItem>[];
+      code.clear();
+      selectedClassId = null;
+      warning = null;
+      _classMissing = false;
+    } catch (_) {
+      warning = '未能清除连接信息，请重试';
+    }
+    if (mounted) setState(() => busy = false);
   }
 
   Future<void> menu(String choice) async {
@@ -169,181 +532,270 @@ class _Home extends State<Home> with WidgetsBindingObserver {
       return;
     }
     if (choice == 'about') {
-      final mit = await rootBundle.loadString('assets/LICENSE');
-      if (mounted)
+      final String gpl = await rootBundle.loadString('assets/LICENSE');
+      final String exc = await rootBundle.loadString('assets/PLUGIN-EXCEPTION.md');
+      if (mounted) {
         showAboutDialog(
           context: context,
-          applicationName: '作业帖',
-          applicationVersion: 'Android $currentVersion',
-          children: [
+          applicationName: '作业帖 Android',
+          applicationVersion: 'v$currentVersion (GNU GPL-3.0)',
+          children: <Widget>[
+            const Text('v1.x 历史版本永久保持 MIT 协议；自 v2.0.0 起采用 GNU GPL-3.0 协议并附带第三方插件例外条款。'),
+            const SizedBox(height: 8),
             ExpansionTile(
-              title: const Text('MIT 许可证'),
-              children: [SelectableText(mit)],
+              title: const Text('GNU GPL-3.0 许可证全文'),
+              children: <Widget>[SelectableText(gpl)],
+            ),
+            ExpansionTile(
+              title: const Text('插件例外条款（GPLv3 §7）'),
+              children: <Widget>[SelectableText(exc)],
             ),
           ],
         );
+      }
       return;
     }
-    setState(() => busy = true);
-    try {
-      await store.delete(key: 'room');
-      room?.client.close();
-      room = null;
-      board = null;
-      code.clear();
-      warning = null;
-    } catch (_) {
-      warning = '未能清除连接信息，请重试';
-    }
-    if (mounted) setState(() => busy = false);
+    await disconnect();
+  }
+
+  Widget _wrapWithSplash(Widget child) {
+    if (!_showSplash) return child;
+    return Stack(
+      children: <Widget>[
+        child,
+        Positioned.fill(
+          child: ZuoyetieSplashOverlay(
+            ready: !loading,
+            onFinished: () {
+              if (mounted) setState(() => _showSplash = false);
+            },
+          ),
+        ),
+      ],
+    );
   }
 
   @override
   Widget build(BuildContext context) {
-    if (loading)
+    if (loading && !_showSplash) {
       return const Scaffold(body: Center(child: CircularProgressIndicator()));
-    final data = board;
-    if (data == null)
-      return Scaffold(
-        body: SafeArea(
-          child: Center(
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.all(26),
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 440),
-                child: AutofillGroup(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      Align(
-                        alignment: Alignment.centerLeft,
-                        child: Image.asset('assets/logo.png', width: 70),
-                      ),
-                      const SizedBox(height: 24),
-                      const Text(
-                        '连接班级作业帖',
-                        style: TextStyle(
-                          color: ink,
-                          fontSize: 29,
-                          fontWeight: FontWeight.w800,
+    }
+    final Board? data = board;
+    if (data == null) {
+      return _wrapWithSplash(_buildConnectPage());
+    }
+    return _wrapWithSplash(_buildBoardScaffold(data));
+  }
+
+  Widget _buildConnectPage() => Scaffold(
+    body: SafeArea(
+      child: Center(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(26),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 440),
+            child: AutofillGroup(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(16),
+                      child: Image.asset('assets/logo.png', width: 68),
+                    ),
+                  ),
+                  const SizedBox(height: 20),
+                  Text(
+                    orgName != '作业帖' ? orgName : '连接作业帖集控中心',
+                    style: const TextStyle(color: ink, fontSize: 27, fontWeight: FontWeight.w800),
+                  ),
+                  const SizedBox(height: 6),
+                  const Text('支持校园局域网 HTTP 与公网 HTTPS 地址；输入班级只读码可查作业/缺交，输入编辑码可在线编辑。'),
+                  const SizedBox(height: 24),
+                  Row(
+                    children: <Widget>[
+                      Expanded(
+                        child: TextField(
+                          controller: address,
+                          enabled: !busy,
+                          keyboardType: TextInputType.url,
+                          textInputAction: TextInputAction.next,
+                          decoration: const InputDecoration(
+                            labelText: '集控服务器地址（HTTP / HTTPS）',
+                            hintText: 'http://192.168.1.10:8080',
+                            prefixIcon: Icon(Icons.dns_outlined),
+                          ),
                         ),
                       ),
-                      const SizedBox(height: 8),
-                      const Text('使用教室电脑上的服务端地址和授权码。'),
-                      const SizedBox(height: 34),
-                      TextField(
-                        controller: address,
-                        enabled: !busy,
-                        keyboardType: TextInputType.url,
-                        textInputAction: TextInputAction.next,
-                        decoration: const InputDecoration(
-                          labelText: '服务端地址',
-                          hintText: 'https://homework.example.org',
-                          prefixIcon: Icon(Icons.dns_outlined),
-                        ),
-                      ),
-                      const SizedBox(height: 14),
-                      TextField(
-                        controller: code,
-                        enabled: !busy,
-                        obscureText: true,
-                        autocorrect: false,
-                        decoration: const InputDecoration(
-                          labelText: '授权码',
-                          prefixIcon: Icon(Icons.key),
-                        ),
-                        onSubmitted: (_) => refresh(),
-                      ),
-                      if (warning != null)
-                        Text(
-                          warning!,
-                          style: const TextStyle(color: Colors.red),
-                        ),
-                      const SizedBox(height: 24),
-                      FilledButton(
-                        onPressed: busy ? null : refresh,
-                        child: Padding(
-                          padding: const EdgeInsets.all(14),
-                          child: Text(busy ? '连接中…' : '连接并同步'),
-                        ),
-                      ),
-                      TextButton.icon(
-                        onPressed: busy ? null : () => checkUpdates(context),
-                        icon: const Icon(Icons.system_update_rounded),
-                        label: const Text('检查更新'),
+                      const SizedBox(width: 8),
+                      IconButton.filledTonal(
+                        tooltip: '探测服务器公开班级',
+                        onPressed: discovering || busy ? null : discoverServer,
+                        icon: discovering
+                            ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                            : const Icon(Icons.radar_rounded),
                       ),
                     ],
                   ),
-                ),
+                  if (discoveredClasses.isNotEmpty) ...<Widget>[
+                    const SizedBox(height: 12),
+                    DropdownButtonFormField<String>(
+                      initialValue: selectedClassId,
+                      decoration: const InputDecoration(
+                        labelText: '选择公开班级（私有班可直接留空并输入班级码）',
+                        prefixIcon: Icon(Icons.school_outlined),
+                      ),
+                      items: <DropdownMenuItem<String>>[
+                        for (final ClassSummary c in discoveredClasses)
+                          DropdownMenuItem<String>(value: c.id, child: Text(c.name)),
+                      ],
+                      onChanged: busy ? null : (String? v) => setState(() => selectedClassId = v),
+                    ),
+                  ],
+                  const SizedBox(height: 14),
+                  TextField(
+                    controller: code,
+                    enabled: !busy,
+                    obscureText: true,
+                    autocorrect: false,
+                    decoration: const InputDecoration(
+                      labelText: '班级只读码 / 编辑码（公开只读班可留空）',
+                      prefixIcon: Icon(Icons.key),
+                    ),
+                    onSubmitted: (_) => unawaited(refresh()),
+                  ),
+                  if (warning != null) ...<Widget>[
+                    const SizedBox(height: 10),
+                    Text(warning!, style: const TextStyle(color: Colors.red, fontWeight: FontWeight.w600)),
+                  ],
+                  const SizedBox(height: 22),
+                  FilledButton(
+                    onPressed: busy ? null : () => unawaited(refresh()),
+                    child: Padding(
+                      padding: const EdgeInsets.all(14),
+                      child: Text(busy ? '连接中…' : '连接并实时同步'),
+                    ),
+                  ),
+                  TextButton.icon(
+                    onPressed: busy ? null : () => checkUpdates(context),
+                    icon: const Icon(Icons.system_update_rounded),
+                    label: const Text('检查更新'),
+                  ),
+                ],
               ),
             ),
           ),
         ),
-      );
-    final today = DateUtils.isSameDay(date, DateTime.now());
-    final lists = data.day(date);
-    final count = lists.values.fold(0, (n, l) => n + l.length);
-    final leaveSeats = data.leaveSeatsFor(date);
-    var missingCount = 0;
-    for (final items in lists.values) {
-      for (final item in items) {
-        final id = (item['id'] ?? '').toString();
-        if (id.isNotEmpty) {
-          missingCount += data.missingSeatsFor(date, id).length;
-        }
+      ),
+    ),
+  );
+
+  Widget _buildBoardScaffold(Board data) {
+    final bool today = DateUtils.isSameDay(date, DateTime.now());
+    final Map<String, List<Json>> lists = data.day(date);
+    final int count = lists.values.fold<int>(0, (int n, List<Json> l) => n + l.length);
+    final List<int> leaveSeats = data.leaveSeatsFor(date);
+    int missingCount = 0;
+    for (final List<Json> items in lists.values) {
+      for (final Json item in items) {
+        final String id = (item['id'] ?? '').toString();
+        if (id.isNotEmpty) missingCount += data.missingSeatsFor(date, id).length;
       }
     }
-    final expectedCount = (data.activeSeatCount - leaveSeats.length).clamp(
-      0,
-      data.activeSeatCount,
-    );
+    final int expectedCount = (data.activeSeatCount - leaveSeats.length).clamp(0, data.activeSeatCount);
+    final bool editable = room?.canEdit ?? (role == 'edit');
+
     return Scaffold(
       appBar: AppBar(
-        title: const Text('作业帖', style: TextStyle(fontWeight: FontWeight.w900)),
-        actions: [
-          TextButton.icon(
-            onPressed: busy ? null : refresh,
-            icon: const Icon(Icons.sync, size: 18),
-            label: Text(busy ? '同步中' : '$updated 已同步'),
+        title: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Text(
+              className.isNotEmpty ? '$orgName · $className' : orgName,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 17),
+            ),
+            Text(
+              editable ? '编辑模式 · $updated' : role == 'read' ? '本班只读 · $updated' : '公开只读 · $updated',
+              style: const TextStyle(fontSize: 11.5, color: Color(0xff526b64)),
+            ),
+          ],
+        ),
+        actions: <Widget>[
+          IconButton(
+            tooltip: '手动同步',
+            onPressed: busy ? null : () => unawaited(refresh()),
+            icon: busy
+                ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                : const Icon(Icons.sync),
           ),
           PopupMenuButton<String>(
             enabled: !busy,
-            onSelected: menu,
-            itemBuilder: (_) => const [
-              PopupMenuItem(value: 'update', child: Text('检查更新')),
-              PopupMenuItem(value: 'about', child: Text('关于与许可证')),
-              PopupMenuItem(value: 'exit', child: Text('断开连接')),
+            onSelected: (String c) => unawaited(menu(c)),
+            itemBuilder: (_) => const <PopupMenuEntry<String>>[
+              PopupMenuItem<String>(value: 'update', child: Text('检查更新')),
+              PopupMenuItem<String>(value: 'about', child: Text('关于与许可证')),
+              PopupMenuItem<String>(value: 'exit', child: Text('切换班级 / 断开连接')),
             ],
           ),
         ],
       ),
       body: SafeArea(
         child: RefreshIndicator(
-          onRefresh: refresh,
+          onRefresh: () => refresh(),
           child: ListView(
-            padding: const EdgeInsets.fromLTRB(18, 12, 18, 112),
+            padding: const EdgeInsets.fromLTRB(18, 8, 18, 112),
             physics: const AlwaysScrollableScrollPhysics(),
-            children: [
+            children: <Widget>[
+              if (announcements.isNotEmpty)
+                Container(
+                  margin: const EdgeInsets.only(bottom: 10),
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                  decoration: BoxDecoration(
+                    color: announcements.first.tone == 'urgent'
+                        ? const Color(0xffffebee)
+                        : announcements.first.tone == 'warning'
+                            ? const Color(0xfffff8e1)
+                            : const Color(0xffe8f5e9),
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  child: Row(
+                    children: <Widget>[
+                      const Icon(Icons.campaign_rounded, size: 18, color: green),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          announcements.map((AnnouncementItem a) => a.text).join('  ·  '),
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: ink),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
               if (warning != null)
-                ListTile(
-                  title: Text(warning!),
-                  textColor: Colors.red,
-                  onTap: refresh,
+                Card(
+                  color: const Color(0xffffebee),
+                  margin: const EdgeInsets.only(bottom: 10),
+                  child: ListTile(
+                    leading: const Icon(Icons.error_outline, color: Colors.red),
+                    title: Text(warning!, style: const TextStyle(color: Colors.red, fontWeight: FontWeight.w700)),
+                    trailing: _classMissing
+                        ? TextButton(onPressed: disconnect, child: const Text('重选班级'))
+                        : TextButton(onPressed: () => unawaited(refresh()), child: const Text('重试')),
+                  ),
                 ),
               DecoratedBox(
-                decoration: BoxDecoration(
-                  color: ink,
-                  borderRadius: BorderRadius.circular(24),
-                ),
+                decoration: BoxDecoration(color: ink, borderRadius: BorderRadius.circular(24)),
                 child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    vertical: 18,
-                    horizontal: 6,
-                  ),
+                  padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 6),
                   child: Column(
-                    children: [
+                    children: <Widget>[
                       Row(
-                        children: [
+                        children: <Widget>[
                           IconButton(
                             color: Colors.white,
                             tooltip: '前一天',
@@ -355,11 +807,7 @@ class _Home extends State<Home> with WidgetsBindingObserver {
                               onPressed: pickDate,
                               child: Text(
                                 '${date.month}月${date.day}日  周${"一二三四五六日"[date.weekday - 1]}',
-                                style: const TextStyle(
-                                  color: Colors.white,
-                                  fontSize: 21,
-                                  fontWeight: FontWeight.bold,
-                                ),
+                                style: const TextStyle(color: Colors.white, fontSize: 21, fontWeight: FontWeight.bold),
                               ),
                             ),
                           ),
@@ -379,13 +827,8 @@ class _Home extends State<Home> with WidgetsBindingObserver {
                       ),
                       if (!today)
                         TextButton(
-                          onPressed: () => setState(
-                            () => date = DateUtils.dateOnly(DateTime.now()),
-                          ),
-                          child: const Text(
-                            '回到今天',
-                            style: TextStyle(color: Colors.white),
-                          ),
+                          onPressed: () => setState(() => date = DateUtils.dateOnly(DateTime.now())),
+                          child: const Text('回到今天', style: TextStyle(color: Colors.white)),
                         ),
                     ],
                   ),
@@ -403,86 +846,89 @@ class _Home extends State<Home> with WidgetsBindingObserver {
                   ButtonSegment<int>(
                     value: 1,
                     icon: const Icon(Icons.fact_check_rounded, size: 18),
-                    label: Text(
-                      missingCount > 0 || leaveSeats.isNotEmpty
-                          ? '缺交登记 ($missingCount)'
-                          : '缺交登记',
-                    ),
+                    label: Text(missingCount > 0 || leaveSeats.isNotEmpty ? '缺交登记 ($missingCount)' : '缺交登记'),
                   ),
                 ],
                 selected: <int>{viewTab},
-                onSelectionChanged: (v) => setState(() => viewTab = v.first),
+                onSelectionChanged: (Set<int> v) => setState(() => viewTab = v.first),
               ),
-              if (viewTab == 1) ...[
+              if (viewTab == 1) ...<Widget>[
                 _buildCheckinView(
                   data: data,
                   lists: lists,
                   leaveSeats: leaveSeats,
                   expectedCount: expectedCount,
-                  missingCount: missingCount,
+                  editable: editable,
                 ),
-              ] else ...[
+              ] else ...<Widget>[
                 if (count == 0)
                   const Padding(
                     padding: EdgeInsets.symmetric(vertical: 60),
                     child: Column(
-                      children: [
+                      children: <Widget>[
                         Icon(Icons.task_alt, size: 44, color: green),
                         SizedBox(height: 12),
                         Text('这一天还没有作业'),
                       ],
                     ),
                   ),
-                for (final group in lists.entries)
+                for (final MapEntry<String, List<Json>> group in lists.entries)
                   Container(
                     margin: const EdgeInsets.only(top: 14),
                     padding: const EdgeInsets.all(20),
-                    decoration: BoxDecoration(
-                      color: Colors.white,
-                      borderRadius: BorderRadius.circular(22),
-                    ),
+                    decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(22)),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
+                      children: <Widget>[
                         Text(
                           data.names[group.key] ?? group.key,
-                          style: const TextStyle(
-                            color: green,
-                            fontWeight: FontWeight.w800,
-                            fontSize: 19,
-                          ),
+                          style: const TextStyle(color: green, fontWeight: FontWeight.w800, fontSize: 19),
                         ),
-                        for (final item in group.value) ...[
+                        for (final Json item in group.value) ...<Widget>[
                           const Divider(height: 24, color: paper),
-                          Text(
-                            [item['book'], item['detail'], item['lessonTitle']]
-                                .whereType<String>()
-                                .where((v) => v.isNotEmpty)
-                                .join('  '),
-                            style: const TextStyle(
-                              fontSize: 17,
-                              fontWeight: FontWeight.w600,
-                              color: ink,
-                            ),
-                          ),
-                          if ((item['due'] ?? '') != '')
-                            Text(
-                              item['due'],
-                              style: const TextStyle(color: Color(0xffad4e11)),
-                            ),
-                          if ((item['note'] ?? '') != '') Text(item['note']),
-                          if ((item['id'] ?? '').toString().isNotEmpty &&
-                              data
-                                  .missingSeatsFor(date, item['id'].toString())
-                                  .isNotEmpty)
-                            Padding(
-                              padding: const EdgeInsets.only(top: 8),
-                              child: _missingStrip(
-                                data.missingSeatsFor(
-                                  date,
-                                  item['id'].toString(),
+                          Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: <Widget>[
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: <Widget>[
+                                    Text(
+                                      <dynamic>[item['book'], item['detail'], item['lessonTitle']]
+                                          .whereType<String>()
+                                          .where((String v) => v.isNotEmpty)
+                                          .join('  '),
+                                      style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600, color: ink),
+                                    ),
+                                    if ((item['due'] ?? '') != '')
+                                      Text(item['due'].toString(), style: const TextStyle(color: Color(0xffad4e11))),
+                                    if ((item['note'] ?? '') != '') Text(item['note'].toString()),
+                                  ],
                                 ),
                               ),
+                              if (editable && room != null && (item['id'] ?? '').toString().isNotEmpty) ...<Widget>[
+                                IconButton(
+                                  tooltip: '编辑',
+                                  icon: const Icon(Icons.edit_outlined, size: 18, color: Color(0xff526b64)),
+                                  onPressed: () => unawaited(
+                                    addOrEditHomework(editSubjectId: group.key, editItem: item),
+                                  ),
+                                ),
+                                IconButton(
+                                  tooltip: '删除',
+                                  icon: const Icon(Icons.delete_outline, size: 18, color: Colors.redAccent),
+                                  onPressed: () => unawaited(
+                                    deleteHomework(group.key, item['id'].toString()),
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                          if ((item['id'] ?? '').toString().isNotEmpty &&
+                              data.missingSeatsFor(date, item['id'].toString()).isNotEmpty)
+                            Padding(
+                              padding: const EdgeInsets.only(top: 8),
+                              child: _missingStrip(data.missingSeatsFor(date, item['id'].toString())),
                             ),
                         ],
                       ],
@@ -493,11 +939,11 @@ class _Home extends State<Home> with WidgetsBindingObserver {
           ),
         ),
       ),
-      floatingActionButton: viewTab == 0
+      floatingActionButton: viewTab == 0 && editable && room != null
           ? FloatingActionButton.extended(
               backgroundColor: green,
               foregroundColor: Colors.white,
-              onPressed: add,
+              onPressed: () => unawaited(addOrEditHomework()),
               icon: const Icon(Icons.add),
               label: const Text('新增作业'),
             )
@@ -507,17 +953,10 @@ class _Home extends State<Home> with WidgetsBindingObserver {
 
   Widget _missingStrip(List<int> seats) => Container(
     padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-    decoration: BoxDecoration(
-      color: const Color(0xfffff0ee),
-      borderRadius: BorderRadius.circular(10),
-    ),
+    decoration: BoxDecoration(color: const Color(0xfffff0ee), borderRadius: BorderRadius.circular(10)),
     child: Text(
-      '缺交 ${seats.length} 人：${seats.map((s) => '$s号').join('、')}',
-      style: const TextStyle(
-        color: Color(0xffc0392b),
-        fontSize: 13,
-        fontWeight: FontWeight.w700,
-      ),
+      '缺交 ${seats.length} 人：${seats.map((int s) => '$s号').join('、')}',
+      style: const TextStyle(color: Color(0xffc0392b), fontSize: 13, fontWeight: FontWeight.w700),
     ),
   );
 
@@ -526,40 +965,47 @@ class _Home extends State<Home> with WidgetsBindingObserver {
     required Map<String, List<Json>> lists,
     required List<int> leaveSeats,
     required int expectedCount,
-    required int missingCount,
+    required bool editable,
   }) {
+    if (role == 'public' && !data.hasCheckinPayload) {
+      return Container(
+        margin: const EdgeInsets.only(top: 16),
+        padding: const EdgeInsets.all(24),
+        decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(22)),
+        child: Column(
+          children: <Widget>[
+            const Icon(Icons.lock_outline_rounded, size: 40, color: green),
+            const SizedBox(height: 10),
+            const Text('缺交登记仅限本班访问', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800, color: ink)),
+            const SizedBox(height: 6),
+            const Text('为保护学生隐私，公开只读不返回缺交座号。请断开后输入本班只读码或编辑码连接。', textAlign: TextAlign.center),
+            const SizedBox(height: 14),
+            FilledButton(onPressed: disconnect, child: const Text('输入班级码重连')),
+          ],
+        ),
+      );
+    }
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        // Leave & Class Summary Card
+      children: <Widget>[
         Container(
           margin: const EdgeInsets.only(top: 14),
           padding: const EdgeInsets.all(18),
-          decoration: BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.circular(22),
-          ),
+          decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(22)),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
+            children: <Widget>[
               Row(
-                children: [
-                  const Icon(
-                    Icons.event_busy_rounded,
-                    color: Color(0xffc97a00),
-                    size: 20,
-                  ),
+                children: <Widget>[
+                  const Icon(Icons.event_busy_rounded, color: Color(0xffc97a00), size: 20),
                   const SizedBox(width: 8),
                   const Expanded(
                     child: Text(
                       '当日请假人员',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.w800,
-                        color: ink,
-                      ),
+                      style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: ink),
                     ),
                   ),
                   const SizedBox(width: 8),
@@ -569,42 +1015,34 @@ class _Home extends State<Home> with WidgetsBindingObserver {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       textAlign: TextAlign.end,
-                      style: const TextStyle(
-                        fontSize: 12.5,
-                        color: Color(0xff526b64),
-                      ),
+                      style: const TextStyle(fontSize: 12.5, color: Color(0xff526b64)),
                     ),
                   ),
+                  if (editable && room != null)
+                    TextButton(
+                      onPressed: () => unawaited(openCheckinEditor('__leave__', '登记请假座号')),
+                      child: const Text('登记'),
+                    ),
                 ],
               ),
               const SizedBox(height: 10),
               if (leaveSeats.isEmpty)
-                const Text(
-                  '当日无人请假',
-                  style: TextStyle(color: Color(0xff526b64)),
-                )
+                const Text('当日无人请假', style: TextStyle(color: Color(0xff526b64)))
               else
                 Wrap(
                   spacing: 6,
                   runSpacing: 6,
-                  children: [
-                    for (final seat in leaveSeats)
+                  children: <Widget>[
+                    for (final int seat in leaveSeats)
                       Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 4,
-                        ),
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                         decoration: BoxDecoration(
                           color: const Color(0xfffff4dc),
                           borderRadius: BorderRadius.circular(999),
                         ),
                         child: Text(
                           '$seat号',
-                          style: const TextStyle(
-                            color: Color(0xff9a5b00),
-                            fontWeight: FontWeight.w800,
-                            fontSize: 13,
-                          ),
+                          style: const TextStyle(color: Color(0xff9a5b00), fontWeight: FontWeight.w800, fontSize: 13),
                         ),
                       ),
                   ],
@@ -616,113 +1054,107 @@ class _Home extends State<Home> with WidgetsBindingObserver {
           const Padding(
             padding: EdgeInsets.symmetric(vertical: 48),
             child: Column(
-              children: [
+              children: <Widget>[
                 Icon(Icons.assignment_outlined, size: 42, color: green),
                 SizedBox(height: 10),
                 Text('这一天没有可查看的作业登记'),
               ],
             ),
           ),
-        for (final group in lists.entries)
+        for (final MapEntry<String, List<Json>> group in lists.entries)
           Container(
             margin: const EdgeInsets.only(top: 14),
             padding: const EdgeInsets.all(18),
-            decoration: BoxDecoration(
-              color: Colors.white,
-              borderRadius: BorderRadius.circular(22),
-            ),
+            decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(22)),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
+              children: <Widget>[
                 Text(
                   data.names[group.key] ?? group.key,
-                  style: const TextStyle(
-                    color: green,
-                    fontWeight: FontWeight.w800,
-                    fontSize: 18,
-                  ),
+                  style: const TextStyle(color: green, fontWeight: FontWeight.w800, fontSize: 18),
                 ),
-                for (final item in group.value) ...[
+                for (final Json item in group.value) ...<Widget>[
                   const Divider(height: 22, color: paper),
                   Builder(
-                    builder: (context) {
-                      final id = (item['id'] ?? '').toString();
-                      final missing = id.isEmpty
-                          ? const <int>[]
-                          : data.missingSeatsFor(date, id);
-                      return Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Row(
-                            children: [
-                              Expanded(
-                                child: Text(
-                                  [item['book'], item['detail']]
-                                      .whereType<String>()
-                                      .where((v) => v.isNotEmpty)
-                                      .join('  '),
-                                  style: const TextStyle(
-                                    fontSize: 16,
-                                    fontWeight: FontWeight.w700,
-                                    color: ink,
+                    builder: (BuildContext context) {
+                      final String id = (item['id'] ?? '').toString();
+                      final List<int> missing = id.isEmpty ? const <int>[] : data.missingSeatsFor(date, id);
+                      // H11: Properly distinguish 未登记 vs 全员已交 vs 缺交 N 人
+                      final bool registered = id.isNotEmpty && data.isRegisteredFor(date, id);
+                      final String badgeText = !registered
+                          ? '未登记'
+                          : missing.isEmpty
+                              ? '全员已交'
+                              : '缺交 ${missing.length} 人';
+                      final Color badgeBg = !registered
+                          ? const Color(0xffedf2ef)
+                          : missing.isEmpty
+                              ? const Color(0xffe7f7ee)
+                              : const Color(0xffffecea);
+                      final Color badgeFg = !registered
+                          ? const Color(0xff526b64)
+                          : missing.isEmpty
+                              ? const Color(0xff1e8449)
+                              : const Color(0xffc0392b);
+
+                      return InkWell(
+                        onTap: editable && room != null && id.isNotEmpty
+                            ? () => unawaited(
+                                  openCheckinEditor(id, '${data.names[group.key] ?? group.key} · ${item['book'] ?? ''}'),
+                                )
+                            : null,
+                        borderRadius: BorderRadius.circular(12),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: <Widget>[
+                            Row(
+                              children: <Widget>[
+                                Expanded(
+                                  child: Text(
+                                    <dynamic>[item['book'], item['detail']]
+                                        .whereType<String>()
+                                        .where((String v) => v.isNotEmpty)
+                                        .join('  '),
+                                    style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: ink),
                                   ),
                                 ),
-                              ),
-                              Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 9,
-                                  vertical: 3,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: missing.isEmpty
-                                      ? const Color(0xffe7f7ee)
-                                      : const Color(0xffffecea),
-                                  borderRadius: BorderRadius.circular(999),
-                                ),
-                                child: Text(
-                                  missing.isEmpty
-                                      ? '全员已交'
-                                      : '缺交 ${missing.length} 人',
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.w800,
-                                    color: missing.isEmpty
-                                        ? const Color(0xff1e8449)
-                                        : const Color(0xffc0392b),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
+                                  decoration: BoxDecoration(color: badgeBg, borderRadius: BorderRadius.circular(999)),
+                                  child: Text(
+                                    badgeText,
+                                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: badgeFg),
                                   ),
                                 ),
-                              ),
-                            ],
-                          ),
-                          if (missing.isNotEmpty) ...[
-                            const SizedBox(height: 8),
-                            Wrap(
-                              spacing: 6,
-                              runSpacing: 6,
-                              children: [
-                                for (final seat in missing)
-                                  Container(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 9,
-                                      vertical: 4,
-                                    ),
-                                    decoration: BoxDecoration(
-                                      color: const Color(0xffffecea),
-                                      borderRadius: BorderRadius.circular(999),
-                                    ),
-                                    child: Text(
-                                      '$seat号',
-                                      style: const TextStyle(
-                                        color: Color(0xffc0392b),
-                                        fontWeight: FontWeight.w800,
-                                        fontSize: 13,
-                                      ),
-                                    ),
-                                  ),
                               ],
                             ),
+                            if (missing.isNotEmpty) ...<Widget>[
+                              const SizedBox(height: 8),
+                              Wrap(
+                                spacing: 6,
+                                runSpacing: 6,
+                                children: <Widget>[
+                                  for (final int seat in missing)
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                                      decoration: BoxDecoration(
+                                        color: const Color(0xffffecea),
+                                        borderRadius: BorderRadius.circular(999),
+                                      ),
+                                      child: Text(
+                                        '$seat号',
+                                        style: const TextStyle(
+                                          color: Color(0xffc0392b),
+                                          fontWeight: FontWeight.w800,
+                                          fontSize: 13,
+                                        ),
+                                      ),
+                                    ),
+                                ],
+                              ),
+                            ],
                           ],
-                        ],
+                        ),
                       );
                     },
                   ),
@@ -734,115 +1166,185 @@ class _Home extends State<Home> with WidgetsBindingObserver {
     );
   }
 
-  void shift(int n) =>
-      setState(() => date = DateTime(date.year, date.month, date.day + n));
+  void shift(int n) => setState(() => date = DateTime(date.year, date.month, date.day + n));
+
   Future<void> pickDate() async {
-    final choice = await showDatePicker(
+    final DateTime? choice = await showDatePicker(
       context: context,
       initialDate: date,
-      firstDate: DateTime(1),
-      lastDate: DateTime(9999, 12, 31),
+      firstDate: DateTime(2000),
+      lastDate: DateTime(2100, 12, 31),
     );
     if (choice != null && mounted) setState(() => date = choice);
   }
 }
 
 class Entry extends StatefulWidget {
-  const Entry(this.room, this.date, this.names, {super.key});
+  const Entry(
+    this.room,
+    this.date,
+    this.names, {
+    super.key,
+    this.currentBoard,
+    this.editSubjectId,
+    this.editItem,
+  });
   final Classroom room;
   final DateTime date;
   final Map<String, String> names;
+  final Board? currentBoard;
+  final String? editSubjectId;
+  final Json? editItem;
+
   @override
   State<Entry> createState() => _Entry();
 }
 
 class _Entry extends State<Entry> {
-  late String subject = widget.names.keys.first;
+  late String subject = widget.editSubjectId ?? (widget.names.isNotEmpty ? widget.names.keys.first : 'other');
   String? error;
   bool busy = false;
-  final values = {'book': '', 'detail': '', 'due': '', 'note': ''};
-  final id = Classroom.id(), ts = DateTime.now().millisecondsSinceEpoch;
+  late final Map<String, String> values = <String, String>{
+    'book': (widget.editItem?['book'] ?? '').toString(),
+    'detail': (widget.editItem?['detail'] ?? '').toString(),
+    'due': (widget.editItem?['due'] ?? '').toString(),
+    'note': (widget.editItem?['note'] ?? '').toString(),
+  };
+  late final String id = (widget.editItem?['id'] ?? '').toString().isNotEmpty
+      ? widget.editItem!['id'].toString()
+      : Classroom.id();
+  late final int ts = (widget.editItem?['ts'] as num?)?.toInt() ?? DateTime.now().millisecondsSinceEpoch;
+
   Future<void> save() async {
     if (busy) return;
-    if (values['book']!.isEmpty) {
+    if (values['book']!.trim().isEmpty) {
       setState(() => error = '请填写作业名称');
       return;
     }
     setState(() => busy = true);
     try {
-      final result = await widget.room.fetch({
-        'date': keyFor(widget.date),
-        'subject': subject,
-        'item': {
+      Board result;
+      if (widget.editItem != null && widget.currentBoard != null) {
+        final Json next = jsonDecode(jsonEncode(widget.currentBoard!.data)) as Json;
+        final String dk = keyFor(widget.date);
+        final Json days = next['days'] is Map<dynamic, dynamic>
+            ? Map<String, dynamic>.from(next['days'] as Map<dynamic, dynamic>)
+            : <String, dynamic>{};
+        final Json dayMap = days[dk] is Map<dynamic, dynamic>
+            ? Map<String, dynamic>.from(days[dk] as Map<dynamic, dynamic>)
+            : <String, dynamic>{};
+        final String origSub = widget.editSubjectId ?? subject;
+        final List<dynamic> origList = List<dynamic>.from((dayMap[origSub] as List<dynamic>?) ?? const <dynamic>[]);
+        origList.removeWhere((dynamic it) => it is Map<dynamic, dynamic> && it['id']?.toString() == id);
+        if (origList.isEmpty) {
+          dayMap.remove(origSub);
+        } else {
+          dayMap[origSub] = origList;
+        }
+        final List<dynamic> dstList = List<dynamic>.from((dayMap[subject] as List<dynamic>?) ?? const <dynamic>[]);
+        dstList.add(<String, dynamic>{
           'id': id,
           'ts': ts,
           'manual': true,
-          ...values,
-          'lessonTitle': '',
-        },
-      });
+          'book': values['book']!.trim(),
+          'detail': values['detail']!.trim(),
+          'due': values['due']!.trim(),
+          'note': values['note']!.trim(),
+        });
+        dayMap[subject] = dstList;
+        days[dk] = dayMap;
+        next['days'] = days;
+        result = await widget.room.putBoard(next);
+      } else {
+        result = await widget.room.appendItem(<String, dynamic>{
+          'date': keyFor(widget.date),
+          'subject': subject,
+          'item': <String, dynamic>{
+            'id': id,
+            'ts': ts,
+            'manual': true,
+            'book': values['book']!.trim(),
+            'detail': values['detail']!.trim(),
+            'due': values['due']!.trim(),
+            'note': values['note']!.trim(),
+            'lessonTitle': '',
+          },
+        });
+      }
       if (mounted) Navigator.pop(context, result);
     } catch (e) {
-      if (mounted)
+      if (mounted) {
         setState(() {
           busy = false;
           error = e.toString();
         });
+      }
     }
   }
 
   @override
-  Widget build(BuildContext context) => PopScope(
-    canPop: !busy,
-    child: SingleChildScrollView(
-      padding: EdgeInsets.fromLTRB(
-        22,
-        20,
-        22,
-        MediaQuery.viewInsetsOf(context).bottom +
-            MediaQuery.paddingOf(context).bottom +
-            24,
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Text(
-            '${widget.date.month}月${widget.date.day}日 · 新增作业',
-            style: Theme.of(context).textTheme.titleLarge,
-          ),
-          const SizedBox(height: 16),
-          DropdownButtonFormField<String>(
-            initialValue: subject,
-            decoration: const InputDecoration(labelText: '科目'),
-            items: [
-              for (final v in widget.names.entries)
-                DropdownMenuItem(value: v.key, child: Text(v.value)),
+  Widget build(BuildContext context) {
+    final Map<String, String> subjectChoices = widget.names.isNotEmpty ? widget.names : subjects;
+    return PopScope(
+      canPop: !busy,
+      child: SingleChildScrollView(
+        padding: EdgeInsets.fromLTRB(
+          22,
+          20,
+          22,
+          22 + MediaQuery.viewInsetsOf(context).bottom,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            Text(
+              '${widget.editItem != null ? "编辑" : "新增"} ${widget.date.month}月${widget.date.day}日 作业',
+              style: const TextStyle(color: ink, fontSize: 20, fontWeight: FontWeight.w800),
+            ),
+            const SizedBox(height: 14),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: <Widget>[
+                for (final MapEntry<String, String> entry in subjectChoices.entries)
+                  ChoiceChip(
+                    label: Text(entry.value),
+                    selected: subject == entry.key,
+                    onSelected: busy ? null : (_) => setState(() => subject = entry.key),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 14),
+            for (final (String key, String label, String hint) in const <(String, String, String)>[
+              ('book', '作业名称', '如 练习册、试卷、背诵'),
+              ('detail', '具体内容', '如 第 12 页 1-5 题'),
+              ('due', '截止时间', '如 明早交、晚修前'),
+              ('note', '备注', '选填'),
+            ]) ...<Widget>[
+              TextFormField(
+                enabled: !busy,
+                initialValue: values[key],
+                decoration: InputDecoration(labelText: label, hintText: hint),
+                onChanged: (String v) => values[key] = v,
+              ),
+              const SizedBox(height: 10),
             ],
-            onChanged: busy ? null : (v) => setState(() => subject = v!),
-          ),
-          for (final field in const {
-            'book': '作业名称（必填）',
-            'detail': '内容或页码',
-            'due': '截止时间',
-            'note': '备注',
-          }.entries) ...[
-            const SizedBox(height: 12),
-            TextField(
-              enabled: !busy,
-              decoration: InputDecoration(labelText: field.value),
-              maxLines: field.key == 'detail' ? 3 : 1,
-              onChanged: (v) => values[field.key] = v.trim(),
+            if (error != null)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 10),
+                child: Text(error!, style: const TextStyle(color: Colors.red)),
+              ),
+            FilledButton(
+              onPressed: busy ? null : () => unawaited(save()),
+              child: Padding(
+                padding: const EdgeInsets.all(14),
+                child: Text(busy ? '同步中…' : '保存并同步'),
+              ),
             ),
           ],
-          if (error != null)
-            Text(error!, style: const TextStyle(color: Colors.red)),
-          const SizedBox(height: 18),
-          FilledButton(
-            onPressed: busy ? null : save,
-            child: Text(busy ? '同步中…' : '保存并同步'),
-          ),
-        ],
+        ),
       ),
-    ),
-  );
+    );
+  }
 }
