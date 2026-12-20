@@ -14,7 +14,7 @@ class ZuoyetieSplashOverlay extends StatefulWidget {
     required this.ready,
     required this.onFinished,
     this.logoAsset = 'assets/logo.png',
-    this.authorAvatarAsset = 'assets/logo.png',
+    this.authorAvatarAsset = 'assets/author_avatar.png',
     this.authorName = 'HidaTerm',
   });
 
@@ -51,7 +51,7 @@ class _ZuoyetieSplashOverlayState extends State<ZuoyetieSplashOverlay> {
         _logoShifted = true;
         _wordIndex = _words.length - 1;
         _showSpinner = true;
-        _schedule(const Duration(milliseconds: 550), () {
+        _schedule(const Duration(milliseconds: 220), () {
           _animationDone = true;
           _tryFinish();
         });
@@ -80,31 +80,31 @@ class _ZuoyetieSplashOverlayState extends State<ZuoyetieSplashOverlay> {
 
   void _startSequence() {
     // Stage 1: Logo fade + scale in
-    _schedule(const Duration(milliseconds: 40), () {
+    _schedule(const Duration(milliseconds: 16), () {
       setState(() => _logoVisible = true);
     });
     // Stage 2: Logo shrinks & shifts left (~460ms)
-    _schedule(const Duration(milliseconds: 480), () {
+    _schedule(const Duration(milliseconds: 192), () {
       setState(() {
         _logoShifted = true;
         _wordIndex = 0; // 通知帖
       });
     });
     // Stage 3: Carousel (~480ms per step)
-    _schedule(const Duration(milliseconds: 960), () {
+    _schedule(const Duration(milliseconds: 384), () {
       setState(() => _wordIndex = 1); // 课表帖
     });
-    _schedule(const Duration(milliseconds: 1440), () {
+    _schedule(const Duration(milliseconds: 576), () {
       setState(() => _wordIndex = 2); // 公告帖
     });
-    _schedule(const Duration(milliseconds: 1920), () {
+    _schedule(const Duration(milliseconds: 768), () {
       setState(() {
         _wordIndex = 3; // 作业帖 (final)
         _showSpinner = true;
       });
     });
     // Stage 4: Ready gate (~2.45s total animation)
-    _schedule(const Duration(milliseconds: 2450), () {
+    _schedule(const Duration(milliseconds: 980), () {
       _animationDone = true;
       _tryFinish();
     });
@@ -113,7 +113,7 @@ class _ZuoyetieSplashOverlayState extends State<ZuoyetieSplashOverlay> {
   void _tryFinish() {
     if (_exiting || !_animationDone || !widget.ready) return;
     setState(() => _exiting = true);
-    _schedule(const Duration(milliseconds: 300), () {
+    _schedule(const Duration(milliseconds: 120), () {
       widget.onFinished();
     });
   }
@@ -149,7 +149,7 @@ class _ZuoyetieSplashOverlayState extends State<ZuoyetieSplashOverlay> {
       onTap: _handleTapSkip,
       child: AnimatedOpacity(
         opacity: _exiting ? 0.0 : 1.0,
-        duration: const Duration(milliseconds: 280),
+        duration: const Duration(milliseconds: 112),
         curve: Curves.easeOut,
         child: ColoredBox(
           color: bg,
@@ -167,14 +167,14 @@ class _ZuoyetieSplashOverlayState extends State<ZuoyetieSplashOverlay> {
                         children: <Widget>[
                           AnimatedOpacity(
                             opacity: _logoVisible ? 1.0 : 0.0,
-                            duration: const Duration(milliseconds: 380),
+                            duration: const Duration(milliseconds: 152),
                             curve: Curves.easeOutCubic,
                             child: AnimatedScale(
                               scale: _logoVisible ? 1.0 : 0.84,
-                              duration: const Duration(milliseconds: 380),
+                              duration: const Duration(milliseconds: 152),
                               curve: Curves.easeOutBack,
                               child: AnimatedContainer(
-                                duration: const Duration(milliseconds: 340),
+                                duration: const Duration(milliseconds: 136),
                                 curve: Curves.easeInOutCubicEmphasized,
                                 width: _logoShifted ? 54 : 84,
                                 height: _logoShifted ? 54 : 84,
@@ -201,7 +201,7 @@ class _ZuoyetieSplashOverlayState extends State<ZuoyetieSplashOverlay> {
                             ),
                           ),
                           AnimatedSize(
-                            duration: const Duration(milliseconds: 340),
+                            duration: const Duration(milliseconds: 136),
                             curve: Curves.easeInOutCubicEmphasized,
                             child: _wordIndex < 0
                                 ? const SizedBox.shrink()
@@ -213,7 +213,7 @@ class _ZuoyetieSplashOverlayState extends State<ZuoyetieSplashOverlay> {
                                       child: ClipRect(
                                         child: AnimatedSwitcher(
                                           duration: const Duration(
-                                            milliseconds: 280,
+                                            milliseconds: 112,
                                           ),
                                           switchInCurve: Curves.easeOutCubic,
                                           switchOutCurve: Curves.easeInCubic,
@@ -263,7 +263,7 @@ class _ZuoyetieSplashOverlayState extends State<ZuoyetieSplashOverlay> {
                         height: 28,
                         child: AnimatedOpacity(
                           opacity: _showSpinner ? 1.0 : 0.0,
-                          duration: const Duration(milliseconds: 260),
+                          duration: const Duration(milliseconds: 104),
                           child: SizedBox(
                             width: 22,
                             height: 22,

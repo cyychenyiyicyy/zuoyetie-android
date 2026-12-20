@@ -289,11 +289,19 @@ Uri parseServerAddress(String rawAddress) {
         ) &&
         (parts.first == '10' ||
             parts.first == '127' ||
+            (parts.first == '100' &&
+                int.parse(parts[1]) >= 64 &&
+                int.parse(parts[1]) <= 127) ||
             h.startsWith('192.168.') ||
             (parts.first == '172' &&
                 int.parse(parts[1]) >= 16 &&
                 int.parse(parts[1]) <= 31));
-    if (!privateIp && h != 'localhost' && !h.endsWith('.local') && h != '::1')
+    final lanHost = RegExp(r'^[a-z][a-z0-9-]{0,62}$').hasMatch(h);
+    if (!privateIp &&
+        !lanHost &&
+        h != 'localhost' &&
+        !h.endsWith('.local') &&
+        h != '::1')
       throw const SyncError('公网集控地址请使用 HTTPS，HTTP 仅限内网地址');
   }
   return url;
@@ -477,6 +485,8 @@ class Classroom {
     }
 
     // Legacy v1 compatibility path
+    useCentralV2 = false;
+    role = 'edit';
     final Board legacy = await fetch();
     return BoardSnapshot(
       board: legacy,
@@ -529,13 +539,16 @@ class Classroom {
         if (retry) return await _renew();
         throw const SyncError('班级授权已过期，拒绝切换到公开看板');
       }
-      policy = raw['policy'] is Map
-          ? Json.from(raw['policy'] as Map)
-          : <String, dynamic>{};
       final Json boardJson = Map<String, dynamic>.from(
         raw['board'] as Map<dynamic, dynamic>,
       );
       _validateBoardJson(boardJson);
+      final nextPolicy = raw['policy'] is Map
+          ? Json.from(raw['policy'] as Map)
+          : <String, dynamic>{};
+      if (nextPolicy['scale'] != null && nextPolicy['scale'] is! num)
+        throw const SyncError('无效字号');
+      policy = nextPolicy;
       etag = res.headers['etag'] ?? '';
       final Json orgJson = raw['org'] is Map<dynamic, dynamic>
           ? Map<String, dynamic>.from(raw['org'] as Map<dynamic, dynamic>)
@@ -553,8 +566,10 @@ class Classroom {
       }
       orgName = (orgJson['name'] ?? orgName).toString();
       className = (clsJson['name'] ?? className).toString();
-      role = (raw['role'] ?? (raw['editable'] == true ? 'edit' : 'public'))
-          .toString();
+      role = raw['role'] == 'edit' && raw['editable'] == false
+          ? 'read'
+          : (raw['role'] ?? (raw['editable'] == true ? 'edit' : 'public'))
+                .toString();
       return BoardSnapshot(
         board: Board(boardJson),
         orgName: orgName,

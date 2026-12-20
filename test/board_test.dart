@@ -14,6 +14,13 @@ import 'package:zuoyetie/main.dart';
 import 'package:zuoyetie/splash_overlay.dart';
 
 void main() {
+  test('indexed subject palette and private network addresses', () {
+    expect(subjectColorFor(0, 1), const Color(0xFFB3261E));
+    expect(subjectColorFor(1, 2), const Color(0xFF0B57D0));
+    expect(subjectColorFor(9, 2).a, 1);
+    expect(parseServerAddress('http://classroom:8080').host, 'classroom');
+    expect(parseServerAddress('http://100.96.1.10').host, '100.96.1.10');
+  });
   testWidgets('Christmas branches grow for narrow phones and long notes', (
     tester,
   ) async {
@@ -450,15 +457,15 @@ void main() {
         ),
       );
       expect(find.text('HidaTerm'), findsOneWidget);
-      await tester.pump(const Duration(milliseconds: 520));
+      await tester.pump(const Duration(milliseconds: 208));
       expect(find.text('通知帖'), findsOneWidget);
-      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pump(const Duration(milliseconds: 200));
       expect(find.text('课表帖'), findsOneWidget);
-      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pump(const Duration(milliseconds: 200));
       expect(find.text('公告帖'), findsOneWidget);
-      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pump(const Duration(milliseconds: 200));
       expect(find.text('作业帖'), findsOneWidget);
-      await tester.pump(const Duration(milliseconds: 900));
+      await tester.pump(const Duration(milliseconds: 360));
       expect(finished, isTrue);
     },
   );

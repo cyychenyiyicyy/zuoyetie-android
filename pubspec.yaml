@@ -20,5 +20,6 @@ flutter:
   uses-material-design: true
   assets:
     - assets/logo.png
+    - assets/author_avatar.png
     - assets/LICENSE
     - assets/PLUGIN-EXCEPTION.md

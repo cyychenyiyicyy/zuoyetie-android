@@ -13,6 +13,23 @@ import 'updates.dart';
 
 void main() => runApp(const App());
 
+const subjectPalette = <Color>[
+  Color(0xFFB3261E),
+  Color(0xFF0B57D0),
+  Color(0xFF8F5000),
+  Color(0xFF6A3BC4),
+  Color(0xFF00695C),
+  Color(0xFF2E6B32),
+  Color(0xFFA61B4A),
+  Color(0xFF6D4C41),
+  Color(0xFF00618A),
+  Color(0xFF58665F),
+];
+Color subjectColorFor(Object? index, int fallback) =>
+    subjectPalette[index is int && index >= 0 && index < subjectPalette.length
+        ? index
+        : fallback.abs() % subjectPalette.length];
+
 const Color green = Color(0xff176552);
 const Color ink = Color(0xff143831);
 const Color paper = Color(0xfff4f7f5);
@@ -124,8 +141,12 @@ class _Home extends State<Home> with WidgetsBindingObserver {
     _midnightTimer = Timer.periodic(const Duration(seconds: 30), (_) {
       final DateTime nowDay = DateUtils.dateOnly(DateTime.now());
       if (!DateUtils.isSameDay(nowDay, _lastToday)) {
-        if (DateUtils.isSameDay(_homeworkDate, _lastToday) && mounted) {
-          setState(() => _homeworkDate = nowDay);
+        if (mounted) {
+          setState(() {
+            if (DateUtils.isSameDay(_homeworkDate, _lastToday))
+              _homeworkDate = nowDay;
+            _checkinDate = null;
+          });
         }
         _lastToday = nowDay;
       }
@@ -161,6 +182,21 @@ class _Home extends State<Home> with WidgetsBindingObserver {
           role: (cfg['role'] ?? 'public').toString(),
           useCentralV2: cfg['useCentralV2'] == true,
         );
+        orgName = room!.orgName;
+        className = room!.className;
+        role = room!.role;
+        try {
+          final String? cached = await store.read(key: 'cached_board_v2');
+          if (cached != null && cached.isNotEmpty) {
+            final dynamic parsed = jsonDecode(cached);
+            if (parsed is Map &&
+                parsed['classId'] == room!.classId &&
+                parsed['address'] == room!.address &&
+                parsed['board'] is Map) {
+              board = Board(Map<String, dynamic>.from(parsed['board'] as Map));
+            }
+          }
+        } catch (_) {}
         await refresh();
       } else {
         final String? raw = await store.read(key: 'room');
@@ -245,6 +281,23 @@ class _Home extends State<Home> with WidgetsBindingObserver {
     warning = null;
     _classMissing = false;
     updated = TimeOfDay.now().format(context);
+    final Classroom? r = room;
+    if (r != null) {
+      unawaited(_cacheBoardSnapshot(r, data));
+    }
+  }
+
+  Future<void> _cacheBoardSnapshot(Classroom r, Board data) async {
+    try {
+      final String encoded = jsonEncode(<String, dynamic>{
+        'address': r.address,
+        'classId': r.classId,
+        'board': data.data,
+      });
+      if (encoded.length <= 262144) {
+        await store.write(key: 'cached_board_v2', value: encoded);
+      }
+    } catch (_) {}
   }
 
   Future<void> discoverServer() async {
@@ -348,6 +401,9 @@ class _Home extends State<Home> with WidgetsBindingObserver {
       if (e is SyncError) {
         warning = e.message;
         _classMissing = e.classMissing;
+        if (e.classMissing || e.message.contains('授权')) {
+          unawaited(store.delete(key: 'cached_board_v2').catchError((_) {}));
+        }
       } else {
         warning = '无法保存或同步连接，请检查网络与存储权限';
       }
@@ -428,6 +484,13 @@ class _Home extends State<Home> with WidgetsBindingObserver {
       (dynamic it) =>
           it is Map<dynamic, dynamic> && it['id']?.toString() == itemId,
     );
+    final record = next['checkin']?['days']?[dk];
+    if (record is Map<dynamic, dynamic>) {
+      if (record['registered'] is List<dynamic>)
+        (record['registered'] as List<dynamic>).remove(itemId);
+      if (record['missing'] is Map<dynamic, dynamic>)
+        (record['missing'] as Map<dynamic, dynamic>).remove(itemId);
+    }
     if (list.isEmpty) dayMap!.remove(subjectId);
     if (dayMap!.isEmpty) days!.remove(dk);
     setState(() => busy = true);
@@ -614,6 +677,7 @@ class _Home extends State<Home> with WidgetsBindingObserver {
       _stopSse();
       await store.delete(key: 'room_v2');
       await store.delete(key: 'room');
+      await store.delete(key: 'cached_board_v2');
       room?.client.close();
       room = null;
       board = null;
@@ -702,8 +766,11 @@ class _Home extends State<Home> with WidgetsBindingObserver {
           brightness: theme == 'dark' ? Brightness.dark : Brightness.light,
         ),
         child: MediaQuery(
-          data: MediaQuery.of(context)
-              .copyWith(textScaler: TextScaler.linear(scale)),
+          data: MediaQuery.of(context).copyWith(
+            textScaler: TextScaler.linear(
+              MediaQuery.textScalerOf(context).scale(16) / 16 * max(1.0, scale),
+            ),
+          ),
           child: Builder(
             builder: (ctx) =>
                 _buildBoardScaffold(data, Theme.of(ctx).colorScheme),
@@ -785,6 +852,10 @@ class _Home extends State<Home> with WidgetsBindingObserver {
                         prefixIcon: Icon(Icons.school_outlined),
                       ),
                       items: <DropdownMenuItem<String>>[
+                        const DropdownMenuItem<String>(
+                          value: '',
+                          child: Text('留空，使用班级码'),
+                        ),
                         for (final ClassSummary c in discoveredClasses)
                           DropdownMenuItem<String>(
                             value: c.id,
@@ -793,7 +864,9 @@ class _Home extends State<Home> with WidgetsBindingObserver {
                       ],
                       onChanged: busy
                           ? null
-                          : (String? v) => setState(() => selectedClassId = v),
+                          : (String? v) => setState(
+                              () => selectedClassId = v == '' ? null : v,
+                            ),
                     ),
                   ],
                   const SizedBox(height: 14),
@@ -845,12 +918,7 @@ class _Home extends State<Home> with WidgetsBindingObserver {
         .whereType<Map<dynamic, dynamic>>()
         .where((e) => e['id'] == id)
         .firstOrNull?['color'];
-    return custom is int
-        ? Color(custom)
-        : Colors
-              .primaries[data.names.keys.toList().indexOf(id).abs() %
-                  Colors.primaries.length]
-              .shade700;
+    return subjectColorFor(custom, data.names.keys.toList().indexOf(id));
   }
 
   Widget _buildBoardScaffold(Board data, ColorScheme scheme) {
@@ -885,7 +953,11 @@ class _Home extends State<Home> with WidgetsBindingObserver {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
             Text(
-              className.isNotEmpty ? '$orgName · $className' : orgName,
+              [
+                orgName,
+                className,
+                (room?.policy['customTitleBadge'] ?? '').toString(),
+              ].where((s) => s.isNotEmpty).join(' · '),
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 17),
@@ -956,10 +1028,12 @@ class _Home extends State<Home> with WidgetsBindingObserver {
                       Expanded(
                         child: Text(
                           announcements
-                              .map((AnnouncementItem a) => a.text)
+                              .map(
+                                (AnnouncementItem a) => a.detail.isEmpty
+                                    ? a.text
+                                    : '${a.text}\n${a.detail}',
+                              )
                               .join('  ·  '),
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
                           style: const TextStyle(
                             fontSize: 13,
                             fontWeight: FontWeight.w700,
@@ -1616,6 +1690,11 @@ class _Entry extends State<Entry> {
         final List<dynamic> origList = List<dynamic>.from(
           (dayMap[origSub] as List<dynamic>?) ?? const <dynamic>[],
         );
+        final originalIndex = origList.indexWhere(
+          (dynamic it) =>
+              it is Map<dynamic, dynamic> && it['id']?.toString() == id,
+        );
+        if (originalIndex < 0) throw const SyncError('作业已变更，请刷新');
         origList.removeWhere(
           (dynamic it) =>
               it is Map<dynamic, dynamic> && it['id']?.toString() == id,
@@ -1628,7 +1707,10 @@ class _Entry extends State<Entry> {
         final List<dynamic> dstList = List<dynamic>.from(
           (dayMap[subject] as List<dynamic>?) ?? const <dynamic>[],
         );
-        dstList.add(editFields(widget.editItem!, values));
+        dstList.insert(
+          origSub == subject ? originalIndex : dstList.length,
+          editFields(widget.editItem!, values),
+        );
         dayMap[subject] = dstList;
         days[dk] = dayMap;
         next['days'] = days;
