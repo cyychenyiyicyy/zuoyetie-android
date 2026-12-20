@@ -2,17 +2,13 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
-/// Exact 4-stage Zuoyetie v2.0 splash screen animation:
-/// 1. Centered Logo fades in + scales (0.85 -> 1.0)
-/// 2. Logo shrinks & shifts left
-/// 3. Bold dark word carousel appears right of Logo: 通知帖 -> 课表帖 -> 公告帖 -> 作业帖 (~0.5s each)
-/// 4. Subtle green MD3 spinner appears below; dismisses smoothly ONLY when both animation & real data load finish.
-/// Bottom center: circular offline HidaTerm avatar + name. Supports tap-to-skip once ready & reduced motion.
+/// The optional server image is layered over the offline startup animation.
 class ZuoyetieSplashOverlay extends StatefulWidget {
   const ZuoyetieSplashOverlay({
     super.key,
     required this.ready,
     required this.onFinished,
+    this.imageUrl = '',
     this.logoAsset = 'assets/logo.png',
     this.authorAvatarAsset = 'assets/author_avatar.png',
     this.authorName = 'HidaTerm',
@@ -20,6 +16,7 @@ class ZuoyetieSplashOverlay extends StatefulWidget {
 
   final bool ready;
   final VoidCallback onFinished;
+  final String imageUrl;
   final String logoAsset;
   final String authorAvatarAsset;
   final String authorName;
@@ -29,11 +26,9 @@ class ZuoyetieSplashOverlay extends StatefulWidget {
 }
 
 class _ZuoyetieSplashOverlayState extends State<ZuoyetieSplashOverlay> {
-  static const List<String> _words = <String>['通知帖', '课表帖', '公告帖', '作业帖'];
-
   bool _logoVisible = false;
   bool _logoShifted = false;
-  int _wordIndex = -1;
+
   bool _showSpinner = false;
   bool _animationDone = false;
   bool _exiting = false;
@@ -49,7 +44,7 @@ class _ZuoyetieSplashOverlayState extends State<ZuoyetieSplashOverlay> {
       if (reduceMotion) {
         _logoVisible = true;
         _logoShifted = true;
-        _wordIndex = _words.length - 1;
+
         _showSpinner = true;
         _schedule(const Duration(milliseconds: 220), () {
           _animationDone = true;
@@ -87,23 +82,9 @@ class _ZuoyetieSplashOverlayState extends State<ZuoyetieSplashOverlay> {
     _schedule(const Duration(milliseconds: 260), () {
       setState(() {
         _logoShifted = true;
-        _wordIndex = 0; // 通知帖
-      });
-    });
-    // Stage 3: Carousel (~300ms per step so each word is clearly readable)
-    _schedule(const Duration(milliseconds: 560), () {
-      setState(() => _wordIndex = 1); // 课表帖
-    });
-    _schedule(const Duration(milliseconds: 860), () {
-      setState(() => _wordIndex = 2); // 公告帖
-    });
-    _schedule(const Duration(milliseconds: 1160), () {
-      setState(() {
-        _wordIndex = 3; // 作业帖 (final)
         _showSpinner = true;
       });
     });
-    // Stage 4: Ready gate (~1.52s total animation)
     _schedule(const Duration(milliseconds: 1460), () {
       _animationDone = true;
       _tryFinish();
@@ -203,7 +184,7 @@ class _ZuoyetieSplashOverlayState extends State<ZuoyetieSplashOverlay> {
                           AnimatedSize(
                             duration: const Duration(milliseconds: 136),
                             curve: Curves.easeInOutCubicEmphasized,
-                            child: _wordIndex < 0
+                            child: !_logoShifted
                                 ? const SizedBox.shrink()
                                 : Padding(
                                     padding: const EdgeInsets.only(left: 16),
@@ -211,44 +192,15 @@ class _ZuoyetieSplashOverlayState extends State<ZuoyetieSplashOverlay> {
                                       width: 146,
                                       height: 46,
                                       child: ClipRect(
-                                        child: AnimatedSwitcher(
-                                          duration: const Duration(
-                                            milliseconds: 112,
-                                          ),
-                                          switchInCurve: Curves.easeOutCubic,
-                                          switchOutCurve: Curves.easeInCubic,
-                                          transitionBuilder:
-                                              (
-                                                Widget child,
-                                                Animation<double> anim,
-                                              ) {
-                                                final Animation<Offset> slide =
-                                                    Tween<Offset>(
-                                                      begin: const Offset(
-                                                        0,
-                                                        0.55,
-                                                      ),
-                                                      end: Offset.zero,
-                                                    ).animate(anim);
-                                                return FadeTransition(
-                                                  opacity: anim,
-                                                  child: SlideTransition(
-                                                    position: slide,
-                                                    child: child,
-                                                  ),
-                                                );
-                                              },
-                                          child: Align(
-                                            key: ValueKey<int>(_wordIndex),
-                                            alignment: Alignment.centerLeft,
-                                            child: Text(
-                                              _words[_wordIndex],
-                                              style: TextStyle(
-                                                color: wordColor,
-                                                fontSize: 32,
-                                                fontWeight: FontWeight.w900,
-                                                letterSpacing: 1.5,
-                                              ),
+                                        child: Align(
+                                          alignment: Alignment.centerLeft,
+                                          child: Text(
+                                            '作业帖',
+                                            style: TextStyle(
+                                              color: wordColor,
+                                              fontSize: 32,
+                                              fontWeight: FontWeight.w900,
+                                              letterSpacing: 1.5,
                                             ),
                                           ),
                                         ),
@@ -332,6 +284,67 @@ class _ZuoyetieSplashOverlayState extends State<ZuoyetieSplashOverlay> {
                     ],
                   ),
                 ),
+                if (widget.imageUrl.isNotEmpty)
+                  Positioned.fill(
+                    child: Image.network(
+                      widget.imageUrl,
+                      fit: BoxFit.cover,
+                      excludeFromSemantics: true,
+                      errorBuilder: (_, _, _) => const SizedBox.shrink(),
+                      frameBuilder: (context, picture, frame, _) {
+                        if (frame == null) return const SizedBox.shrink();
+                        return ColoredBox(
+                          color: Colors.white,
+                          child: Column(
+                            children: [
+                              Expanded(child: SizedBox.expand(child: picture)),
+                              SafeArea(
+                                top: false,
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    vertical: 16,
+                                    horizontal: 12,
+                                  ),
+                                  child: FittedBox(
+                                    fit: BoxFit.scaleDown,
+                                    child: DefaultTextStyle(
+                                      style: const TextStyle(
+                                        color: Color(0xFF172820),
+                                        fontSize: 18,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Image.asset(
+                                            widget.logoAsset,
+                                            width: 36,
+                                            height: 36,
+                                          ),
+                                          const SizedBox(width: 8),
+                                          const Text('作业帖'),
+                                          const SizedBox(width: 28),
+                                          ClipOval(
+                                            child: Image.asset(
+                                              widget.authorAvatarAsset,
+                                              width: 36,
+                                              height: 36,
+                                            ),
+                                          ),
+                                          const SizedBox(width: 8),
+                                          Text(widget.authorName),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        );
+                      },
+                    ),
+                  ),
               ],
             ),
           ),

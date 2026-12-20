@@ -800,6 +800,9 @@ class _Home extends State<Home> with WidgetsBindingObserver {
         Positioned.fill(
           child: ZuoyetieSplashOverlay(
             ready: !loading,
+            imageUrl: room == null
+                ? ''
+                : '${room!.address.trim().replaceFirst(RegExp(r'/+$'), '')}/api/v1/public/splash',
             onFinished: () {
               if (mounted) setState(() => _showSplash = false);
             },

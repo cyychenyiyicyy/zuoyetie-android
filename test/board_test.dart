@@ -451,29 +451,31 @@ void main() {
     expect(find.text('2号'), findsOneWidget);
   });
 
-  testWidgets(
-    'splash overlay plays 4-stage word carousel and finishes when ready',
-    (WidgetTester tester) async {
-      bool finished = false;
-      await tester.pumpWidget(
-        MaterialApp(
-          home: ZuoyetieSplashOverlay(
-            ready: true,
-            onFinished: () => finished = true,
-          ),
+  testWidgets('splash overlay plays a fixed title and finishes when ready', (
+    WidgetTester tester,
+  ) async {
+    bool finished = false;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ZuoyetieSplashOverlay(
+          ready: true,
+          onFinished: () => finished = true,
         ),
-      );
-      expect(find.text('HidaTerm'), findsOneWidget);
-      await tester.pump(const Duration(milliseconds: 280));
-      expect(find.text('通知帖'), findsOneWidget);
-      await tester.pump(const Duration(milliseconds: 300));
-      expect(find.text('课表帖'), findsOneWidget);
-      await tester.pump(const Duration(milliseconds: 300));
-      expect(find.text('公告帖'), findsOneWidget);
-      await tester.pump(const Duration(milliseconds: 300));
-      expect(find.text('作业帖'), findsOneWidget);
-      await tester.pump(const Duration(milliseconds: 450));
-      expect(finished, isTrue);
-    },
-  );
+      ),
+    );
+    expect(find.text('HidaTerm'), findsOneWidget);
+    await tester.pump(const Duration(milliseconds: 280));
+    expect(find.text('通知帖'), findsNothing);
+    expect(find.text('作业帖'), findsOneWidget);
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('课表帖'), findsNothing);
+    expect(find.text('作业帖'), findsOneWidget);
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('公告帖'), findsNothing);
+    expect(find.text('作业帖'), findsOneWidget);
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('作业帖'), findsOneWidget);
+    await tester.pump(const Duration(milliseconds: 450));
+    expect(finished, isTrue);
+  });
 }

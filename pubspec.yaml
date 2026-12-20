@@ -1,7 +1,7 @@
 name: zuoyetie
 description: 作业帖 Android 班级作业与集控助手
 publish_to: none
-version: 2.0.0+20
+version: 2.0.1+21
 environment:
   sdk: ^3.13.0
 dependencies:

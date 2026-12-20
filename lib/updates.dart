@@ -9,7 +9,7 @@ import 'package:material_ui/material_ui.dart';
 
 const String currentVersion = String.fromEnvironment(
   'APP_VERSION',
-  defaultValue: '2.0.0',
+  defaultValue: '2.0.1',
 );
 const String project = 'cyychenyiyicyy/zuoyetie-android';
 const String apkName = 'Zuoyetie-Android.apk';
@@ -128,7 +128,7 @@ class _UpdateState extends State<_UpdateDialog> {
             Uri.https('api.github.com', '/repos/$project/releases/latest'),
             headers: const <String, String>{
               'Accept': 'application/vnd.github+json',
-              'User-Agent': 'Zuoyetie-Android/2.0.0',
+              'User-Agent': 'Zuoyetie-Android/2.0.1',
             },
           )
           .timeout(_deadline);
