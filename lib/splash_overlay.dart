@@ -83,28 +83,28 @@ class _ZuoyetieSplashOverlayState extends State<ZuoyetieSplashOverlay> {
     _schedule(const Duration(milliseconds: 16), () {
       setState(() => _logoVisible = true);
     });
-    // Stage 2: Logo shrinks & shifts left (~460ms)
-    _schedule(const Duration(milliseconds: 192), () {
+    // Stage 2: Logo shrinks & shifts left (~260ms)
+    _schedule(const Duration(milliseconds: 260), () {
       setState(() {
         _logoShifted = true;
         _wordIndex = 0; // 通知帖
       });
     });
-    // Stage 3: Carousel (~480ms per step)
-    _schedule(const Duration(milliseconds: 384), () {
+    // Stage 3: Carousel (~300ms per step so each word is clearly readable)
+    _schedule(const Duration(milliseconds: 560), () {
       setState(() => _wordIndex = 1); // 课表帖
     });
-    _schedule(const Duration(milliseconds: 576), () {
+    _schedule(const Duration(milliseconds: 860), () {
       setState(() => _wordIndex = 2); // 公告帖
     });
-    _schedule(const Duration(milliseconds: 768), () {
+    _schedule(const Duration(milliseconds: 1160), () {
       setState(() {
         _wordIndex = 3; // 作业帖 (final)
         _showSpinner = true;
       });
     });
-    // Stage 4: Ready gate (~2.45s total animation)
-    _schedule(const Duration(milliseconds: 980), () {
+    // Stage 4: Ready gate (~1.52s total animation)
+    _schedule(const Duration(milliseconds: 1460), () {
       _animationDone = true;
       _tryFinish();
     });

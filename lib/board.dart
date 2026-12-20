@@ -255,10 +255,18 @@ class Board {
   }
 }
 
+enum SyncErrorKind { network, auth, classMissing, invalidData, server }
+
 class SyncError implements Exception {
-  const SyncError(this.message, {this.classMissing = false});
+  const SyncError(
+    this.message, {
+    this.kind = SyncErrorKind.network,
+    this.classMissing = false,
+  });
   final String message;
+  final SyncErrorKind kind;
   final bool classMissing;
+  bool get isAuth => kind == SyncErrorKind.auth;
   @override
   String toString() => message;
 }
@@ -296,13 +304,24 @@ Uri parseServerAddress(String rawAddress) {
             (parts.first == '172' &&
                 int.parse(parts[1]) >= 16 &&
                 int.parse(parts[1]) <= 31));
-    final lanHost = RegExp(r'^[a-z][a-z0-9-]{0,62}$').hasMatch(h);
+    final lanHost = RegExp(r'^[a-z0-9][a-z0-9-]{0,62}$').hasMatch(h);
+    final ipv6Ula =
+        h.contains(':') && (h.startsWith('fc') || h.startsWith('fd'));
+    final lanSuffix =
+        h.endsWith('.local') ||
+        h.endsWith('.lan') ||
+        h.endsWith('.home') ||
+        h.endsWith('.ts.net');
     if (!privateIp &&
         !lanHost &&
+        !ipv6Ula &&
+        !lanSuffix &&
         h != 'localhost' &&
-        !h.endsWith('.local') &&
         h != '::1')
-      throw const SyncError('公网集控地址请使用 HTTPS，HTTP 仅限内网地址');
+      throw const SyncError(
+        '公网集控地址请使用 HTTPS，HTTP 仅限内网地址',
+        kind: SyncErrorKind.invalidData,
+      );
   }
   return url;
 }
@@ -522,14 +541,24 @@ class Classroom {
       if (res.statusCode == 304) return null;
       // H17: Explicit error on archived / deleted class (NEVER silently jump to another class!)
       if (res.statusCode == 404 || res.statusCode == 410) {
-        throw const SyncError('该班级不存在或已被管理员归档，请重新绑定班级', classMissing: true);
+        throw const SyncError(
+          '该班级不存在或已被管理员归档，请重新绑定班级',
+          kind: SyncErrorKind.classMissing,
+          classMissing: true,
+        );
       }
       if (res.statusCode == 401 || res.statusCode == 403) {
         if (retry && code.trim().isNotEmpty) return await _renew();
-        throw const SyncError('班级授权已失效或需输入只读码/编辑码');
+        throw const SyncError(
+          '班级授权已失效或需输入只读码/编辑码',
+          kind: SyncErrorKind.auth,
+        );
       }
       if (res.statusCode != 200) {
-        throw SyncError('服务端返回 ${res.statusCode}，请稍后重试');
+        throw SyncError(
+          '服务端返回 ${res.statusCode}，请稍后重试',
+          kind: SyncErrorKind.server,
+        );
       }
       final Json raw = Map<String, dynamic>.from(
         jsonDecode(utf8.decode(res.bodyBytes)) as Map<dynamic, dynamic>,
@@ -537,7 +566,10 @@ class Classroom {
       if ((sessionToken.isNotEmpty || code.trim().isNotEmpty) &&
           raw['role'] == 'public') {
         if (retry) return await _renew();
-        throw const SyncError('班级授权已过期，拒绝切换到公开看板');
+        throw const SyncError(
+          '班级授权已过期，拒绝切换到公开看板',
+          kind: SyncErrorKind.auth,
+        );
       }
       final Json boardJson = Map<String, dynamic>.from(
         raw['board'] as Map<dynamic, dynamic>,
@@ -680,10 +712,17 @@ class Classroom {
           .then(http.Response.fromStream)
           .timeout(const Duration(seconds: 15));
       if (res.statusCode == 404 || res.statusCode == 410) {
-        throw const SyncError('默认班级不存在或已归档，请改用集控多班模式接入', classMissing: true);
+        throw const SyncError(
+          '默认班级不存在或已归档，请改用集控多班模式接入',
+          kind: SyncErrorKind.classMissing,
+          classMissing: true,
+        );
       }
       if (res.statusCode == 401 || res.statusCode == 403) {
-        throw const SyncError('授权码无效，请重新连接');
+        throw const SyncError(
+          '授权码无效，请重新连接',
+          kind: SyncErrorKind.auth,
+        );
       }
       if (res.statusCode != 200) {
         throw SyncError('服务端返回 ${res.statusCode}，请核对地址或重试');

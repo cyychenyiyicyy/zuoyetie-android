@@ -8,6 +8,8 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
@@ -60,15 +62,22 @@ jobs:
           tag="$GITHUB_REF_NAME"
           ver="${tag#v}"
           grep -Fq "version: $ver+" pubspec.yaml
+          build_code=$(sed -nE 's/^version: [^+]+\+([0-9]+).*/\1/p' pubspec.yaml)
+          test -n "$build_code"
+          # Ensure versionCode strictly exceeds all prior tags and historical CI run numbers (<= 11)
+          min_code=11
+          for prev_tag in $(git tag -l 'v*' | grep -vxF "$tag" || true); do
+            prev_pub=$(git show "$prev_tag:pubspec.yaml" 2>/dev/null || true)
+            prev_code=$(printf '%s\n' "$prev_pub" | sed -nE 's/^version: [^+]+\+([0-9]+).*/\1/p')
+            if [ -n "$prev_code" ] && [ "$prev_code" -gt "$min_code" ]; then
+              min_code="$prev_code"
+            fi
+          done
+          if [ "$build_code" -le "$min_code" ]; then
+            echo "ERROR: versionCode ($build_code) must be > $min_code" >&2
+            exit 1
+          fi
           sha256sum -c SHA256SUMS
-          cat > release-notes.md <<'EOF'
-          ## 作业帖 Android ${{ github.ref_name }}
-
-          - **GNU GPL-3.0 开源协议**：自 v2.0.0 起采用 GNU GPL-3.0 + 插件例外条款（v1.x 历史版本永久保持 MIT 协议）。
-          - **升级集控多班接入**：支持自动探测集控服务器与学校名称、班级只读码/编辑码分权访问、顶部校园公告展示，并同时支持校园局域网 HTTP 与公网 HTTPS。
-          - **实时 SSE 同步与完整移动编辑**：支持 SSE 秒级刷新、ETag 304 轻量回退、单条作业编辑删除、手机端交互式缺交/请假登记，准确区分「未登记 / 全员已交 / 缺交」。
-          - **全新四阶段品牌启动动画与零点自动翻日**：内置「通知帖 → 课表帖 → 公告帖 → 作业帖」开屏动画与零点跨天自动切换。
-          EOF
           gh release create "$tag" --verify-tag --latest --title "作业帖 Android $tag" \
-            --notes-file release-notes.md \
+            --notes-file RELEASE_NOTES.md \
             Zuoyetie-Android.apk SHA256SUMS

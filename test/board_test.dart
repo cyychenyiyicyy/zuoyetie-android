@@ -14,12 +14,19 @@ import 'package:zuoyetie/main.dart';
 import 'package:zuoyetie/splash_overlay.dart';
 
 void main() {
-  test('indexed subject palette and private network addresses', () {
+  test('indexed light/dark subject palette and private network addresses', () {
     expect(subjectColorFor(0, 1), const Color(0xFFB3261E));
+    expect(subjectColorFor(0, 1, dark: true), const Color(0xFFFF8A80));
     expect(subjectColorFor(1, 2), const Color(0xFF0B57D0));
+    expect(subjectColorFor(1, 2, dark: true), const Color(0xFF82B1FF));
     expect(subjectColorFor(9, 2).a, 1);
     expect(parseServerAddress('http://classroom:8080').host, 'classroom');
+    expect(parseServerAddress('http://101room:8080').host, '101room');
     expect(parseServerAddress('http://100.96.1.10').host, '100.96.1.10');
+    expect(parseServerAddress('http://board.ts.net:8080').host, 'board.ts.net');
+    expect(parseServerAddress('http://school.lan').host, 'school.lan');
+    expect(parseServerAddress('http://home-srv.home').host, 'home-srv.home');
+    expect(parseServerAddress('http://[fd00::1]:8080').host, 'fd00::1');
   });
   testWidgets('Christmas branches grow for narrow phones and long notes', (
     tester,
@@ -457,15 +464,15 @@ void main() {
         ),
       );
       expect(find.text('HidaTerm'), findsOneWidget);
-      await tester.pump(const Duration(milliseconds: 208));
+      await tester.pump(const Duration(milliseconds: 280));
       expect(find.text('通知帖'), findsOneWidget);
-      await tester.pump(const Duration(milliseconds: 200));
+      await tester.pump(const Duration(milliseconds: 300));
       expect(find.text('课表帖'), findsOneWidget);
-      await tester.pump(const Duration(milliseconds: 200));
+      await tester.pump(const Duration(milliseconds: 300));
       expect(find.text('公告帖'), findsOneWidget);
-      await tester.pump(const Duration(milliseconds: 200));
+      await tester.pump(const Duration(milliseconds: 300));
       expect(find.text('作业帖'), findsOneWidget);
-      await tester.pump(const Duration(milliseconds: 360));
+      await tester.pump(const Duration(milliseconds: 450));
       expect(finished, isTrue);
     },
   );

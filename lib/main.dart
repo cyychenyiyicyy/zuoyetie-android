@@ -25,10 +25,24 @@ const subjectPalette = <Color>[
   Color(0xFF00618A),
   Color(0xFF58665F),
 ];
-Color subjectColorFor(Object? index, int fallback) =>
-    subjectPalette[index is int && index >= 0 && index < subjectPalette.length
-        ? index
-        : fallback.abs() % subjectPalette.length];
+const darkSubjectPalette = <Color>[
+  Color(0xFFFF8A80),
+  Color(0xFF82B1FF),
+  Color(0xFFFFD180),
+  Color(0xFFB388FF),
+  Color(0xFF80CBC4),
+  Color(0xFFA5D6A7),
+  Color(0xFFF48FB1),
+  Color(0xFFBCAAA4),
+  Color(0xFF81D4FA),
+  Color(0xFFB0BCB6),
+];
+Color subjectColorFor(Object? index, int fallback, {bool dark = false}) {
+  final palette = dark ? darkSubjectPalette : subjectPalette;
+  return palette[index is int && index >= 0 && index < palette.length
+      ? index
+      : fallback.abs() % palette.length];
+}
 
 const Color green = Color(0xff176552);
 const Color ink = Color(0xff143831);
@@ -194,6 +208,29 @@ class _Home extends State<Home> with WidgetsBindingObserver {
                 parsed['address'] == room!.address &&
                 parsed['board'] is Map) {
               board = Board(Map<String, dynamic>.from(parsed['board'] as Map));
+              if (parsed['policy'] is Map) {
+                room!.policy = Map<String, dynamic>.from(
+                  parsed['policy'] as Map,
+                );
+              }
+              if (parsed['announcements'] is List) {
+                announcements = (parsed['announcements'] as List<dynamic>)
+                    .whereType<Map<dynamic, dynamic>>()
+                    .map(
+                      (m) => AnnouncementItem.fromJson(
+                        Map<String, dynamic>.from(m),
+                      ),
+                    )
+                    .toList();
+              }
+              final cachedAt = parsed['cachedAt'];
+              if (cachedAt is num && cachedAt > 0) {
+                final dt = DateTime.fromMillisecondsSinceEpoch(
+                  cachedAt.toInt(),
+                );
+                updated =
+                    '离线缓存 ${dt.hour.toString().padLeft(2, '0')}:${dt.minute.toString().padLeft(2, '0')}';
+              }
             }
           }
         } catch (_) {}
@@ -275,8 +312,17 @@ class _Home extends State<Home> with WidgetsBindingObserver {
     super.dispose();
   }
 
-  // L9: Always accept fresh server board (handles backup restores & class switches even if revision decreased!)
+  // L9: Always accept fresh server board (handles backup restores & class switches even if revision decreased!),
+  // while guarding against an empty-days snapshot overwriting non-empty memory on equal/stale revision.
   void accept(Board data) {
+    final prevDays = board?.data['days'];
+    final nextDays = data.data['days'];
+    final prevNonEmpty = prevDays is Map && prevDays.isNotEmpty;
+    final nextEmpty = nextDays is Map && nextDays.isEmpty;
+    if (prevNonEmpty && nextEmpty && data.revision <= (board?.revision ?? 0)) {
+      warning = '忽略异常空作业快照，保留当前看板数据';
+      return;
+    }
     board = data;
     warning = null;
     _classMissing = false;
@@ -292,10 +338,24 @@ class _Home extends State<Home> with WidgetsBindingObserver {
       final String encoded = jsonEncode(<String, dynamic>{
         'address': r.address,
         'classId': r.classId,
+        'cachedAt': DateTime.now().millisecondsSinceEpoch,
+        'policy': r.policy,
+        'announcements': <Map<String, dynamic>>[
+          for (final a in announcements)
+            <String, dynamic>{
+              'id': a.id,
+              'text': a.text,
+              'detail': a.detail,
+              'tone': a.tone,
+            },
+        ],
         'board': data.data,
       });
       if (encoded.length <= 262144) {
         await store.write(key: 'cached_board_v2', value: encoded);
+      } else {
+        // Delete stale cache rather than keeping outdated data pretending to be fresh!
+        await store.delete(key: 'cached_board_v2');
       }
     } catch (_) {}
   }
@@ -400,8 +460,12 @@ class _Home extends State<Home> with WidgetsBindingObserver {
       if (isInitialConnect) target.client.close();
       if (e is SyncError) {
         warning = e.message;
-        _classMissing = e.classMissing;
-        if (e.classMissing || e.message.contains('授权')) {
+        _classMissing = e.classMissing || e.kind == SyncErrorKind.classMissing;
+        if (e.isAuth || _classMissing) {
+          _stopSse();
+          board = null;
+          announcements = const <AnnouncementItem>[];
+          role = 'public';
           unawaited(store.delete(key: 'cached_board_v2').catchError((_) {}));
         }
       } else {
@@ -768,7 +832,10 @@ class _Home extends State<Home> with WidgetsBindingObserver {
         child: MediaQuery(
           data: MediaQuery.of(context).copyWith(
             textScaler: TextScaler.linear(
-              MediaQuery.textScalerOf(context).scale(16) / 16 * max(1.0, scale),
+              (MediaQuery.textScalerOf(context).scale(16) /
+                      16 *
+                      scale.clamp(0.8, 1.5))
+                  .clamp(0.8, 2.0),
             ),
           ),
           child: Builder(
@@ -918,7 +985,12 @@ class _Home extends State<Home> with WidgetsBindingObserver {
         .whereType<Map<dynamic, dynamic>>()
         .where((e) => e['id'] == id)
         .firstOrNull?['color'];
-    return subjectColorFor(custom, data.names.keys.toList().indexOf(id));
+    final isDark = room?.policy['theme'] == 'dark';
+    return subjectColorFor(
+      custom,
+      data.names.keys.toList().indexOf(id),
+      dark: isDark,
+    );
   }
 
   Widget _buildBoardScaffold(Board data, ColorScheme scheme) {
