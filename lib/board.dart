@@ -37,12 +37,12 @@ class ClassSummary {
   final bool publicRead;
 
   factory ClassSummary.fromJson(Json json) => ClassSummary(
-        id: (json['id'] ?? '').toString(),
-        slug: (json['slug'] ?? json['id'] ?? '').toString(),
-        name: (json['name'] ?? '').toString(),
-        grade: (json['grade'] ?? '').toString(),
-        publicRead: json['publicRead'] == true,
-      );
+    id: (json['id'] ?? '').toString(),
+    slug: (json['slug'] ?? json['id'] ?? '').toString(),
+    name: (json['name'] ?? '').toString(),
+    grade: (json['grade'] ?? '').toString(),
+    publicRead: json['publicRead'] == true,
+  );
 }
 
 class AnnouncementItem {
@@ -59,11 +59,11 @@ class AnnouncementItem {
   final String tone;
 
   factory AnnouncementItem.fromJson(Json json) => AnnouncementItem(
-        id: (json['id'] ?? '').toString(),
-        text: (json['text'] ?? '').toString(),
-        detail: (json['detail'] ?? '').toString(),
-        tone: (json['tone'] ?? 'info').toString(),
-      );
+    id: (json['id'] ?? '').toString(),
+    text: (json['text'] ?? '').toString(),
+    detail: (json['detail'] ?? '').toString(),
+    tone: (json['tone'] ?? 'info').toString(),
+  );
 }
 
 class DiscoveryResult {
@@ -168,7 +168,8 @@ class Board {
       if (past.isNotEmpty) {
         past.sort();
         final DateTime? parsed = DateTime.tryParse(past.last);
-        if (parsed != null) return DateTime(parsed.year, parsed.month, parsed.day);
+        if (parsed != null)
+          return DateTime(parsed.year, parsed.month, parsed.day);
       }
     }
     final DateTime d = DateTime(now.year, now.month, now.day);
@@ -187,9 +188,11 @@ class Board {
     return n.clamp(1, 200);
   }
 
-  List<int> get excludedSeats => cleanSeats(_checkin['excludedSeats'], seatCount);
+  List<int> get excludedSeats =>
+      cleanSeats(_checkin['excludedSeats'], seatCount);
 
-  int get activeSeatCount => (seatCount - excludedSeats.length).clamp(0, seatCount);
+  int get activeSeatCount =>
+      (seatCount - excludedSeats.length).clamp(0, seatCount);
 
   Json _checkinDay(DateTime date) {
     final dynamic days = _checkin['days'];
@@ -202,9 +205,10 @@ class Board {
 
   List<int> leaveSeatsFor(DateTime date) {
     final Set<int> excluded = excludedSeats.toSet();
-    return cleanSeats(_checkinDay(date)['leaveSeats'], seatCount)
-        .where((int s) => !excluded.contains(s))
-        .toList();
+    return cleanSeats(
+      _checkinDay(date)['leaveSeats'],
+      seatCount,
+    ).where((int s) => !excluded.contains(s)).toList();
   }
 
   List<int> missingSeatsFor(DateTime date, String itemId) {
@@ -212,9 +216,10 @@ class Board {
     if (rawMissing is! Map<dynamic, dynamic>) return const <int>[];
     final Set<int> excluded = excludedSeats.toSet();
     final Set<int> leave = leaveSeatsFor(date).toSet();
-    return cleanSeats(rawMissing[itemId], seatCount)
-        .where((int s) => !excluded.contains(s) && !leave.contains(s))
-        .toList();
+    return cleanSeats(
+      rawMissing[itemId],
+      seatCount,
+    ).where((int s) => !excluded.contains(s) && !leave.contains(s)).toList();
   }
 
   /// H11: Distinguish unregistered vs all-submitted cleanly!
@@ -268,10 +273,54 @@ Uri parseServerAddress(String rawAddress) {
       url.hasQuery ||
       url.hasFragment ||
       url.userInfo.isNotEmpty) {
-    throw const SyncError('请填写完整的 HTTP 或 HTTPS 集控服务端地址（如 http://192.168.1.10:8080）');
+    throw const SyncError(
+      '请填写完整的 HTTP 或 HTTPS 集控服务端地址（如 http://192.168.1.10:8080）',
+    );
+  }
+  if (url.scheme == 'http') {
+    final h = url.host.toLowerCase();
+    final parts = h.split('.');
+    final privateIp =
+        parts.length == 4 &&
+        parts.every(
+          (part) =>
+              RegExp(r'^(0|[1-9][0-9]{0,2})$').hasMatch(part) &&
+              int.parse(part) <= 255,
+        ) &&
+        (parts.first == '10' ||
+            parts.first == '127' ||
+            h.startsWith('192.168.') ||
+            (parts.first == '172' &&
+                int.parse(parts[1]) >= 16 &&
+                int.parse(parts[1]) <= 31));
+    if (!privateIp && h != 'localhost' && !h.endsWith('.local') && h != '::1')
+      throw const SyncError('公网集控地址请使用 HTTPS，HTTP 仅限内网地址');
   }
   return url;
 }
+
+class _OriginClient extends http.BaseClient {
+  _OriginClient(this.address, this.inner);
+  final String address;
+  final http.Client inner;
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) {
+    if (request.url.origin != parseServerAddress(address).origin)
+      throw const SyncError('拒绝跨站请求');
+    request.followRedirects = false;
+    return inner.send(request);
+  }
+
+  @override
+  void close() => inner.close();
+}
+
+Json editFields(Json original, Map<String, String> changes) =>
+    <String, dynamic>{
+      ...original,
+      for (final field in ['book', 'detail', 'due', 'note'])
+        if (changes.containsKey(field)) field: changes[field]!.trim(),
+    };
 
 class Classroom {
   Classroom(
@@ -284,7 +333,7 @@ class Classroom {
     this.role = 'public',
     this.useCentralV2 = false,
     http.Client? client,
-  }) : client = client ?? http.Client();
+  }) : client = _OriginClient(address, client ?? http.Client());
 
   final String address;
   final String code;
@@ -295,13 +344,17 @@ class Classroom {
   String role; // 'public' | 'read' | 'edit'
   bool useCentralV2;
   String etag = '';
+  Json policy = <String, dynamic>{};
   final http.Client client;
 
   bool get canEdit => !useCentralV2 ? code.trim().isNotEmpty : role == 'edit';
 
-  static Future<DiscoveryResult> discover(String address, {http.Client? client}) async {
+  static Future<DiscoveryResult> discover(
+    String address, {
+    http.Client? client,
+  }) async {
     final Uri base = parseServerAddress(address);
-    final http.Client c = client ?? http.Client();
+    final http.Client c = _OriginClient(address, client ?? http.Client());
     try {
       final http.Response res = await c
           .get(Uri.parse('$base/api/v1/public/classes'))
@@ -318,11 +371,17 @@ class Classroom {
           if (list is List<dynamic>) {
             for (final dynamic item in list) {
               if (item is Map<dynamic, dynamic>) {
-                classes.add(ClassSummary.fromJson(Map<String, dynamic>.from(item)));
+                classes.add(
+                  ClassSummary.fromJson(Map<String, dynamic>.from(item)),
+                );
               }
             }
           }
-          return DiscoveryResult(orgName: orgName, classes: classes, isCentralV2: true);
+          return DiscoveryResult(
+            orgName: orgName,
+            classes: classes,
+            isCentralV2: true,
+          );
         }
       }
       // Fallback check for v1 server
@@ -330,7 +389,11 @@ class Classroom {
           .get(Uri.parse('$base/health'))
           .timeout(const Duration(seconds: 8));
       if (health.statusCode == 200) {
-        return const DiscoveryResult(orgName: '作业帖服务端 (v1)', classes: <ClassSummary>[], isCentralV2: false);
+        return const DiscoveryResult(
+          orgName: '作业帖服务端 (v1)',
+          classes: <ClassSummary>[],
+          isCentralV2: false,
+        );
       }
       throw SyncError('服务端返回 ${res.statusCode}，请核对地址');
     } on SyncError {
@@ -344,7 +407,19 @@ class Classroom {
 
   /// Connects using Central Control v2 (multi-class read/edit code or public class)
   /// with clean fallback to legacy v1 `/v1/homework` when talking to older v1 servers.
-  Future<BoardSnapshot> connectAndFetch() async {
+  Future<BoardSnapshot> _renew() async {
+    if (code.trim().isEmpty) throw const SyncError('班级授权已失效，请重新输入班级码');
+    sessionToken = '';
+    etag = '';
+    try {
+      return await connectAndFetch(renewing: true);
+    } catch (e) {
+      sessionToken = '';
+      throw SyncError('班级授权续期失败，请重新绑定。$e');
+    }
+  }
+
+  Future<BoardSnapshot> connectAndFetch({bool renewing = false}) async {
     final Uri base = parseServerAddress(address);
     final String cleanCode = code.trim();
 
@@ -357,14 +432,21 @@ class Classroom {
         final http.Response uRes = await client
             .post(
               Uri.parse(unlockPath),
-              headers: const <String, String>{'Content-Type': 'application/json'},
+              headers: const <String, String>{
+                'Content-Type': 'application/json',
+              },
               body: jsonEncode(<String, String>{'code': cleanCode}),
             )
             .timeout(const Duration(seconds: 12));
         if (uRes.statusCode == 200) {
-          final Json uData = Map<String, dynamic>.from(jsonDecode(utf8.decode(uRes.bodyBytes)) as Map<dynamic, dynamic>);
+          final Json uData = Map<String, dynamic>.from(
+            jsonDecode(utf8.decode(uRes.bodyBytes)) as Map<dynamic, dynamic>,
+          );
           sessionToken = (uData['token'] ?? '').toString();
-          role = (uData['role'] ?? (uData['editable'] == true ? 'edit' : 'read')).toString();
+          if (sessionToken.isEmpty) throw const SyncError('服务端未返回授权令牌');
+          role =
+              (uData['role'] ?? (uData['editable'] == true ? 'edit' : 'read'))
+                  .toString();
           if ((uData['classId'] ?? '').toString().isNotEmpty) {
             classId = uData['classId'].toString();
           }
@@ -383,8 +465,14 @@ class Classroom {
         }
       }
       if (useCentralV2 && classId.isNotEmpty) {
-        final BoardSnapshot? snap = await fetchV2Board();
+        if (cleanCode.isNotEmpty && sessionToken.isEmpty)
+          throw const SyncError('班级授权失败，请检查班级码');
+        final BoardSnapshot? snap = await fetchV2Board(
+          force: true,
+          retry: !renewing,
+        );
         if (snap != null) return snap;
+        throw const SyncError('未能获取班级看板');
       }
     }
 
@@ -401,17 +489,23 @@ class Classroom {
   }
 
   /// Fetches Central Control v2 board with ETag 304 support (returns null on 304 Not Modified!).
-  Future<BoardSnapshot?> fetchV2Board({bool force = false}) async {
+  Future<BoardSnapshot?> fetchV2Board({
+    bool force = false,
+    bool retry = true,
+  }) async {
     final Uri base = parseServerAddress(address);
     if (classId.isEmpty) throw const SyncError('请先选择班级');
     final Map<String, String> headers = <String, String>{};
-    if (sessionToken.isNotEmpty) headers['Authorization'] = 'Bearer $sessionToken';
+    if (sessionToken.isNotEmpty)
+      headers['Authorization'] = 'Bearer $sessionToken';
     if (!force && etag.isNotEmpty) headers['If-None-Match'] = etag;
 
     try {
       final http.Response res = await client
           .get(
-            Uri.parse('$base/api/v1/public/classes/${Uri.encodeComponent(classId)}/board'),
+            Uri.parse(
+              '$base/api/v1/public/classes/${Uri.encodeComponent(classId)}/board',
+            ),
             headers: headers,
           )
           .timeout(const Duration(seconds: 15));
@@ -421,15 +515,28 @@ class Classroom {
         throw const SyncError('该班级不存在或已被管理员归档，请重新绑定班级', classMissing: true);
       }
       if (res.statusCode == 401 || res.statusCode == 403) {
+        if (retry && code.trim().isNotEmpty) return await _renew();
         throw const SyncError('班级授权已失效或需输入只读码/编辑码');
       }
       if (res.statusCode != 200) {
         throw SyncError('服务端返回 ${res.statusCode}，请稍后重试');
       }
-      etag = res.headers['etag'] ?? '';
-      final Json raw = Map<String, dynamic>.from(jsonDecode(utf8.decode(res.bodyBytes)) as Map<dynamic, dynamic>);
-      final Json boardJson = Map<String, dynamic>.from(raw['board'] as Map<dynamic, dynamic>);
+      final Json raw = Map<String, dynamic>.from(
+        jsonDecode(utf8.decode(res.bodyBytes)) as Map<dynamic, dynamic>,
+      );
+      if ((sessionToken.isNotEmpty || code.trim().isNotEmpty) &&
+          raw['role'] == 'public') {
+        if (retry) return await _renew();
+        throw const SyncError('班级授权已过期，拒绝切换到公开看板');
+      }
+      policy = raw['policy'] is Map
+          ? Json.from(raw['policy'] as Map)
+          : <String, dynamic>{};
+      final Json boardJson = Map<String, dynamic>.from(
+        raw['board'] as Map<dynamic, dynamic>,
+      );
       _validateBoardJson(boardJson);
+      etag = res.headers['etag'] ?? '';
       final Json orgJson = raw['org'] is Map<dynamic, dynamic>
           ? Map<String, dynamic>.from(raw['org'] as Map<dynamic, dynamic>)
           : const <String, dynamic>{};
@@ -446,7 +553,8 @@ class Classroom {
       }
       orgName = (orgJson['name'] ?? orgName).toString();
       className = (clsJson['name'] ?? className).toString();
-      role = (raw['role'] ?? (raw['editable'] == true ? 'edit' : 'public')).toString();
+      role = (raw['role'] ?? (raw['editable'] == true ? 'edit' : 'public'))
+          .toString();
       return BoardSnapshot(
         board: Board(boardJson),
         orgName: orgName,
@@ -465,22 +573,29 @@ class Classroom {
   }
 
   /// Appends a single homework item (works for both v2 Central Control and legacy v1).
-  Future<Board> appendItem(Json entry) async {
+  Future<Board> appendItem(Json entry, {bool retry = true}) async {
     if (!useCentralV2 || classId.isEmpty) {
       return fetch(entry);
     }
     final Uri base = parseServerAddress(address);
     final http.Response res = await client
         .post(
-          Uri.parse('$base/api/v1/public/classes/${Uri.encodeComponent(classId)}/items'),
+          Uri.parse(
+            '$base/api/v1/public/classes/${Uri.encodeComponent(classId)}/items',
+          ),
           headers: <String, String>{
             'Content-Type': 'application/json',
-            if (sessionToken.isNotEmpty) 'Authorization': 'Bearer $sessionToken',
+            if (sessionToken.isNotEmpty)
+              'Authorization': 'Bearer $sessionToken',
           },
           body: jsonEncode(entry),
         )
         .timeout(const Duration(seconds: 15));
     if (res.statusCode == 401 || res.statusCode == 403) {
+      if (retry && code.isNotEmpty) {
+        await _renew();
+        return appendItem(entry, retry: false);
+      }
       throw const SyncError('需要本班编辑码才能新增作业');
     }
     if (res.statusCode == 404 || res.statusCode == 410) {
@@ -488,13 +603,15 @@ class Classroom {
     }
     if (res.statusCode != 200) throw SyncError('保存失败（HTTP ${res.statusCode}）');
     etag = '';
-    final Json raw = Map<String, dynamic>.from(jsonDecode(utf8.decode(res.bodyBytes)) as Map<dynamic, dynamic>);
+    final Json raw = Map<String, dynamic>.from(
+      jsonDecode(utf8.decode(res.bodyBytes)) as Map<dynamic, dynamic>,
+    );
     _validateBoardJson(raw);
     return Board(raw);
   }
 
   /// Commits full board mutation (edit/delete homework or register check-in seats).
-  Future<Board> putBoard(Json nextBoard) async {
+  Future<Board> putBoard(Json nextBoard, {bool retry = true}) async {
     final Uri base = parseServerAddress(address);
     final String url = useCentralV2 && classId.isNotEmpty
         ? '$base/api/v1/public/classes/${Uri.encodeComponent(classId)}/board'
@@ -511,10 +628,18 @@ class Classroom {
         )
         .timeout(const Duration(seconds: 15));
     if (res.statusCode == 409) throw const SyncError('其他设备刚修改了作业，请下拉刷新后重试');
-    if (res.statusCode == 401 || res.statusCode == 403) throw const SyncError('需要本班编辑码才能保存修改');
+    if (res.statusCode == 401 || res.statusCode == 403) {
+      if (useCentralV2 && retry && code.isNotEmpty) {
+        await _renew();
+        return putBoard(nextBoard, retry: false);
+      }
+      throw const SyncError('需要本班编辑码才能保存修改');
+    }
     if (res.statusCode != 200) throw SyncError('保存失败（HTTP ${res.statusCode}）');
     etag = '';
-    final Json raw = Map<String, dynamic>.from(jsonDecode(utf8.decode(res.bodyBytes)) as Map<dynamic, dynamic>);
+    final Json raw = Map<String, dynamic>.from(
+      jsonDecode(utf8.decode(res.bodyBytes)) as Map<dynamic, dynamic>,
+    );
     _validateBoardJson(raw);
     return Board(raw);
   }
@@ -523,12 +648,13 @@ class Classroom {
   Future<Board> fetch([Json? entry]) async {
     final Uri url = parseServerAddress(address);
     if (code.trim().isEmpty) throw const SyncError('请输入授权码');
-    final http.Request req = http.Request(
-      entry == null ? 'GET' : 'POST',
-      Uri.parse('$url/v1/${entry == null ? "homework" : "items"}'),
-    )
-      ..followRedirects = false
-      ..headers['Authorization'] = 'Bearer ${code.trim()}';
+    final http.Request req =
+        http.Request(
+            entry == null ? 'GET' : 'POST',
+            Uri.parse('$url/v1/${entry == null ? "homework" : "items"}'),
+          )
+          ..followRedirects = false
+          ..headers['Authorization'] = 'Bearer ${code.trim()}';
     if (entry != null) {
       req.headers['Content-Type'] = 'application/json';
       req.bodyBytes = utf8.encode(jsonEncode(entry));
@@ -562,13 +688,21 @@ class Classroom {
   Stream<String> openSseEvents() async* {
     if (!useCentralV2 || classId.isEmpty) return;
     final Uri base = parseServerAddress(address);
-    final String qs = sessionToken.isNotEmpty ? '?token=${Uri.encodeComponent(sessionToken)}' : '';
-    final Uri uri = Uri.parse('$base/api/v1/public/classes/${Uri.encodeComponent(classId)}/events$qs');
+    final Uri uri = Uri.parse(
+      '$base/api/v1/public/classes/${Uri.encodeComponent(classId)}/events',
+    );
     final http.Request req = http.Request('GET', uri)
       ..headers['Accept'] = 'text/event-stream';
-    final http.StreamedResponse resp = await client.send(req).timeout(const Duration(seconds: 15));
+    if (sessionToken.isNotEmpty)
+      req.headers['Authorization'] = 'Bearer $sessionToken';
+    final http.StreamedResponse resp = await client
+        .send(req)
+        .timeout(const Duration(seconds: 15));
     if (resp.statusCode != 200) return;
-    await for (final String line in resp.stream.transform(utf8.decoder).transform(const LineSplitter())) {
+    await for (final String line
+        in resp.stream
+            .transform(utf8.decoder)
+            .transform(const LineSplitter())) {
       if (line.startsWith('event:')) {
         yield line.substring(6).trim();
       }

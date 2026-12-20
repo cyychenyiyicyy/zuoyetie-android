@@ -14,7 +14,7 @@ class ZuoyetieSplashOverlay extends StatefulWidget {
     required this.ready,
     required this.onFinished,
     this.logoAsset = 'assets/logo.png',
-    this.authorAvatarAsset = 'assets/author_avatar.png',
+    this.authorAvatarAsset = 'assets/logo.png',
     this.authorName = 'HidaTerm',
   });
 
@@ -137,8 +137,12 @@ class _ZuoyetieSplashOverlayState extends State<ZuoyetieSplashOverlay> {
     final bool isDark = Theme.of(context).brightness == Brightness.dark;
     final Color bg = Theme.of(context).scaffoldBackgroundColor;
     final Color primary = Theme.of(context).colorScheme.primary;
-    final Color wordColor = isDark ? const Color(0xFFEAF3EF) : const Color(0xFF132923);
-    final Color subColor = isDark ? const Color(0xFFA5BAB2) : const Color(0xFF5A7068);
+    final Color wordColor = isDark
+        ? const Color(0xFFEAF3EF)
+        : const Color(0xFF132923);
+    final Color subColor = isDark
+        ? const Color(0xFFA5BAB2)
+        : const Color(0xFF5A7068);
 
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
@@ -208,19 +212,32 @@ class _ZuoyetieSplashOverlayState extends State<ZuoyetieSplashOverlay> {
                                       height: 46,
                                       child: ClipRect(
                                         child: AnimatedSwitcher(
-                                          duration: const Duration(milliseconds: 280),
+                                          duration: const Duration(
+                                            milliseconds: 280,
+                                          ),
                                           switchInCurve: Curves.easeOutCubic,
                                           switchOutCurve: Curves.easeInCubic,
-                                          transitionBuilder: (Widget child, Animation<double> anim) {
-                                            final Animation<Offset> slide = Tween<Offset>(
-                                              begin: const Offset(0, 0.55),
-                                              end: Offset.zero,
-                                            ).animate(anim);
-                                            return FadeTransition(
-                                              opacity: anim,
-                                              child: SlideTransition(position: slide, child: child),
-                                            );
-                                          },
+                                          transitionBuilder:
+                                              (
+                                                Widget child,
+                                                Animation<double> anim,
+                                              ) {
+                                                final Animation<Offset> slide =
+                                                    Tween<Offset>(
+                                                      begin: const Offset(
+                                                        0,
+                                                        0.55,
+                                                      ),
+                                                      end: Offset.zero,
+                                                    ).animate(anim);
+                                                return FadeTransition(
+                                                  opacity: anim,
+                                                  child: SlideTransition(
+                                                    position: slide,
+                                                    child: child,
+                                                  ),
+                                                );
+                                              },
                                           child: Align(
                                             key: ValueKey<int>(_wordIndex),
                                             alignment: Alignment.centerLeft,
@@ -279,8 +296,14 @@ class _ZuoyetieSplashOverlayState extends State<ZuoyetieSplashOverlay> {
                               fit: BoxFit.cover,
                               errorBuilder: (_, _, _) => CircleAvatar(
                                 radius: 13,
-                                backgroundColor: primary.withValues(alpha: 0.14),
-                                child: Icon(Icons.person_rounded, size: 16, color: primary),
+                                backgroundColor: primary.withValues(
+                                  alpha: 0.14,
+                                ),
+                                child: Icon(
+                                  Icons.person_rounded,
+                                  size: 16,
+                                  color: primary,
+                                ),
                               ),
                             ),
                           ),
