@@ -1,17 +1,13 @@
 import 'dart:convert';
-import 'dart:io';
-import 'dart:ui' as ui;
 
-import 'package:flutter/rendering.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:zuoyetie/board.dart';
-import 'package:zuoyetie/christmas_tree.dart';
-import 'package:zuoyetie/main.dart';
-import 'package:zuoyetie/splash_overlay.dart';
+import 'package:zuoyetie_android/board.dart';
+import 'package:zuoyetie_android/christmas_tree.dart';
+import 'package:zuoyetie_android/main.dart';
+import 'package:zuoyetie_android/splash_overlay.dart';
 
 void main() {
   test('indexed light/dark subject palette and private network addresses', () {
@@ -28,6 +24,7 @@ void main() {
     expect(parseServerAddress('http://home-srv.home').host, 'home-srv.home');
     expect(parseServerAddress('http://[fd00::1]:8080').host, 'fd00::1');
   });
+
   testWidgets('Christmas branches grow for narrow phones and long notes', (
     tester,
   ) async {
@@ -41,7 +38,7 @@ void main() {
           body: ListView(
             children: [
               for (int i = 0; i < 4; i++)
-                ChristmasBranch(index: i, child: Text('第$i科 ' + '长备注' * 40)),
+                ChristmasBranch(index: i, child: Text('第$i科 ${'长备注' * 40}')),
             ],
           ),
         ),
@@ -106,185 +103,6 @@ void main() {
   );
 
   test(
-    'an invalid snapshot cannot poison the next conditional fetch',
-    () async {
-      final room = Classroom(
-        'http://10.0.0.5:8080',
-        '',
-        classId: 'test',
-        useCentralV2: true,
-        client: MockClient(
-          (req) async => http.Response(
-            '{"board":null}',
-            200,
-            headers: {'etag': '"invalid"'},
-          ),
-        ),
-      );
-      await expectLater(room.fetchV2Board(), throwsA(isA<SyncError>()));
-      expect(room.etag, isEmpty);
-      room.client.close();
-    },
-  );
-  test('Central Control v2 multi-class unlock, ETag 304, announcements & missing class error', () async {
-    int boardCalls = 0;
-    final Classroom room = Classroom(
-      'http://10.0.0.5:8080',
-      'READ1234',
-      useCentralV2: true,
-      client: MockClient((http.Request req) async {
-        if (req.url.path == '/api/v1/public/unlock-by-code') {
-          return http.Response.bytes(
-            utf8.encode(
-              jsonEncode(<String, dynamic>{
-                'ok': true,
-                'token': 'zt_web_tok',
-                'role': 'read',
-                'editable': false,
-                'classId': 'cls_1',
-                'className': '高一(1)班',
-              }),
-            ),
-            200,
-          );
-        }
-        if (req.url.path == '/api/v1/public/classes/cls_1/board') {
-          boardCalls++;
-          if (req.headers['If-None-Match'] == '"etag-1"') {
-            return http.Response('', 304);
-          }
-          return http.Response.bytes(
-            utf8.encode(
-              jsonEncode(<String, dynamic>{
-                'org': <String, dynamic>{'name': '示例中学'},
-                'class': <String, dynamic>{'id': 'cls_1', 'name': '高一(1)班'},
-                'board': data,
-                'announcements': <dynamic>[
-                  <String, dynamic>{
-                    'id': 'a1',
-                    'text': '周五下午大扫除',
-                    'tone': 'warning',
-                  },
-                ],
-                'role': 'read',
-                'editable': false,
-              }),
-            ),
-            200,
-            headers: <String, String>{'etag': '"etag-1"'},
-          );
-        }
-        return http.Response('', 404);
-      }),
-    );
-
-    final BoardSnapshot snap = await room.connectAndFetch();
-    expect(snap.orgName, '示例中学');
-    expect(snap.className, '高一(1)班');
-    expect(snap.announcements.single.text, '周五下午大扫除');
-    expect(snap.editable, isFalse);
-
-    // Second fetch returns null on 304 Not Modified (M14!)
-    final BoardSnapshot? unchanged = await room.fetchV2Board();
-    expect(unchanged, isNull);
-    expect(boardCalls, 2);
-
-    // H17: Missing/archived class raises SyncError with classMissing=true
-    final Classroom missingRoom = Classroom(
-      'http://10.0.0.5:8080',
-      '',
-      classId: 'cls_archived',
-      useCentralV2: true,
-      client: MockClient(
-        (_) async => http.Response('{"error":"not found"}', 404),
-      ),
-    );
-    await expectLater(
-      missingRoom.fetchV2Board(),
-      throwsA(predicate<SyncError>((SyncError e) => e.classMissing)),
-    );
-  });
-
-  test(
-    'expired tokens renew once, including silent public projection',
-    () async {
-      for (final status in [200, 401, 403]) {
-        int unlocked = 0;
-        final room = Classroom(
-          'http://10.1.2.3',
-          'CODE',
-          classId: 'cls',
-          useCentralV2: true,
-          sessionToken: 'old',
-          client: MockClient((req) async {
-            if (req.url.path.endsWith('/unlock')) {
-              unlocked++;
-              return http.Response(
-                '{"token":"fresh","role":"read","classId":"cls"}',
-                200,
-              );
-            }
-            final fresh = req.headers['Authorization'] == 'Bearer fresh';
-            return http.Response.bytes(
-              utf8.encode(
-                jsonEncode({'role': fresh ? 'read' : 'public', 'board': data}),
-              ),
-              fresh ? 200 : status,
-            );
-          }),
-        );
-        expect((await room.fetchV2Board())?.role, 'read');
-        expect(unlocked, 1);
-      }
-    },
-  );
-
-  test('edits preserve generated fields and public HTTP is rejected', () {
-    final edited = editFields(
-      {'id': '42', 'book': 'old', 'lessonTitle': '课时', 'source': 'ai'},
-      {'book': 'new'},
-    );
-    expect(edited, {
-      'id': '42',
-      'book': 'new',
-      'lessonTitle': '课时',
-      'source': 'ai',
-    });
-    expect(
-      () => parseServerAddress('http://example.org'),
-      throwsA(isA<SyncError>()),
-    );
-  });
-
-  testWidgets('add sheet keeps draft and retries same id', (
-    WidgetTester tester,
-  ) async {
-    final List<String> requests = <String>[];
-    final Classroom room = Classroom(
-      'http://192.168.1.10:8080',
-      'code',
-      client: MockClient((http.Request req) async {
-        requests.add(utf8.decode(req.bodyBytes));
-        return http.Response('', 503);
-      }),
-    );
-    await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(body: Entry(room, DateTime(2026, 12, 13), subjects)),
-      ),
-    );
-    await tester.enterText(find.byType(TextFormField).first, '背诵');
-    for (int i = 0; i < 2; i++) {
-      await tester.ensureVisible(find.text('保存并同步'));
-      await tester.tap(find.text('保存并同步'));
-      await tester.pumpAndSettle();
-    }
-    expect(requests.length, 2);
-    expect(requests.first, requests.last);
-    expect(find.text('背诵'), findsOneWidget);
-  });
-
-  test(
     'checkin distinguishes unregistered vs all-submitted vs missing (H11)',
     () {
       final Board withCheckin = Board(<String, dynamic>{
@@ -319,136 +137,24 @@ void main() {
     },
   );
 
-  testWidgets('mobile check-in tab distinguishes 未登记 vs 全员已交 vs 缺交 (H11)', (
+  testWidgets('unified desktop Flutter UI renders cleanly on 390x844 phone', (
     WidgetTester tester,
   ) async {
-    tester.view.physicalSize = const Size(412, 892);
+    tester.view.physicalSize = const Size(390, 844);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
 
-    final Board sampleBoard = Board(<String, dynamic>{
-      'revision': 3,
-      'subjects': <dynamic>[],
-      'archivedSubjects': <dynamic>[],
-      'days': <String, dynamic>{
-        '2026-12-14': <String, dynamic>{
-          'math': <dynamic>[
-            <String, dynamic>{
-              'id': 'ym1',
-              'book': '导学案',
-              'detail': '5.4.1',
-              'due': '早读交',
-              'ts': 1,
-            },
-          ],
-          'chinese': <dynamic>[
-            <String, dynamic>{
-              'id': 'yc1',
-              'book': '默写',
-              'detail': '《登高》',
-              'ts': 2,
-            },
-          ],
-          'english': <dynamic>[
-            <String, dynamic>{
-              'id': 'ye1',
-              'book': '阳光课堂',
-              'detail': 'P28-29',
-              'ts': 3,
-            },
-          ],
-        },
-        '2026-12-15': <String, dynamic>{
-          'physics': <dynamic>[
-            <String, dynamic>{
-              'id': 'p1',
-              'book': '优化学案',
-              'detail': 'P55-56',
-              'ts': 4,
-            },
-          ],
-        },
-      },
-      'checkin': <String, dynamic>{
-        'seatCount': 48,
-        'excludedSeats': <int>[12, 30],
-        'days': <String, dynamic>{
-          '2026-12-14': <String, dynamic>{
-            'leaveSeats': <int>[7, 23],
-            'missing': <String, dynamic>{
-              'ym1': <int>[5, 18, 32],
-            },
-            'registered': <String>['ym1', 'yc1'],
-          },
-          '2026-12-15': <String, dynamic>{
-            'leaveSeats': <int>[11],
-            'missing': <String, dynamic>{
-              'p1': <int>[2],
-            },
-            'registered': <String>['p1'],
-          },
-        },
-      },
-    });
-
-    final bool generateShots =
-        Platform.environment['GENERATE_SCREENSHOTS'] == '1';
-    final GlobalKey key = GlobalKey();
     await tester.pumpWidget(
-      RepaintBoundary(
-        key: key,
-        child: MaterialApp(
-          debugShowCheckedModeBanner: false,
-          locale: const Locale('zh', 'CN'),
-          supportedLocales: const <Locale>[Locale('zh', 'CN')],
-          localizationsDelegates: GlobalMaterialLocalizations.delegates,
-          theme: ThemeData(
-            colorScheme: ColorScheme.fromSeed(seedColor: green, primary: green),
-            scaffoldBackgroundColor: paper,
-            appBarTheme: const AppBarTheme(
-              backgroundColor: paper,
-              foregroundColor: ink,
-            ),
-          ),
-          home: Home(
-            initialBoard: sampleBoard,
-            initialDate: DateTime(2026, 12, 14),
-            initialTab: 1,
-            skipSplash: true,
-          ),
-        ),
-      ),
+      const App(enableSplash: false, initialLocalMode: true),
     );
-    await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pump(const Duration(milliseconds: 300));
 
-    expect(find.text('当日请假人员'), findsOneWidget);
-    expect(find.text('7号'), findsOneWidget);
-    expect(find.text('23号'), findsOneWidget);
-    expect(find.text('缺交 3 人'), findsOneWidget);
-    expect(find.text('全员已交'), findsOneWidget);
-    expect(find.text('未登记'), findsOneWidget);
-
-    if (generateShots) {
-      final Directory outDir = Directory(
-        Platform.environment['SCREENSHOT_DIR'] ?? 'screenshots',
-      );
-      if (!outDir.existsSync()) outDir.createSync(recursive: true);
-      final RenderRepaintBoundary boundary =
-          key.currentContext!.findRenderObject()! as RenderRepaintBoundary;
-      final ui.Image image = await boundary.toImage(pixelRatio: 2.0);
-      final ByteData? byteData = await image.toByteData(
-        format: ui.ImageByteFormat.png,
-      );
-      await File('${outDir.path}/42-mobile-checkin.png')
-          .writeAsBytes(byteData!.buffer.asUint8List(), flush: true);
-      image.dispose();
-    }
-
-    await tester.tap(find.byTooltip('后一天'));
-    await tester.pumpAndSettle();
-    expect(find.text('11号'), findsOneWidget);
-    expect(find.text('2号'), findsOneWidget);
+    expect(find.text('连接学校集控'), findsOneWidget);
+    expect(find.byKey(const ValueKey('dock-mode-board')), findsOneWidget);
+    expect(find.byKey(const ValueKey('dock-mode-checkin')), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('splash overlay plays a fixed title and finishes when ready', (

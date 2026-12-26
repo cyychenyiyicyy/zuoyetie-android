@@ -1,7 +1,7 @@
-name: zuoyetie
-description: 作业帖 Android 班级作业与集控助手
+name: zuoyetie_android
+description: 作业帖 Android 客户端（与桌面端及网页端完全统一的 Flutter 界面）
 publish_to: none
-version: 2.0.2+22
+version: 2.1.0+25
 environment:
   sdk: ^3.13.0
 dependencies:
@@ -9,13 +9,22 @@ dependencies:
     sdk: flutter
   flutter_localizations:
     sdk: flutter
+  flutter_riverpod: ^3.5.0
   material_ui: ^1.11.1
   crypto: ^3.0.6
   http: ^1.6.0
   flutter_secure_storage: ^10.0.0
+  zuoyetie:
+    git:
+      url: https://github.com/cyychenyiyicyy/zuoyetie.git
+      ref: feature/central-v3-unified
 dev_dependencies:
   flutter_test:
     sdk: flutter
+hooks:
+  user_defines:
+    cnativeapi:
+      skip_platforms: [android, ios, linux, macos, windows]
 flutter:
   uses-material-design: true
   assets:
@@ -23,3 +32,10 @@ flutter:
     - assets/author_avatar.png
     - assets/LICENSE
     - assets/PLUGIN-EXCEPTION.md
+    - assets/icons/brand.svg
+    - assets/icons/icon64.png
+    - assets/icons/icon128.png
+    - assets/icons/icon256.png
+    - assets/icons/author_avatar.png
+    - assets/books/
+    - assets/themes/
