@@ -272,6 +272,39 @@ class SyncError implements Exception {
 }
 
 /// Validates and normalizes LAN HTTP & HTTPS server addresses (H16).
+(String, String, String) parseClassLink(String input) {
+  final url = Uri.tryParse(input.trim());
+  if (url == null ||
+      !['http', 'https'].contains(url.scheme) ||
+      url.host.isEmpty ||
+      url.userInfo.isNotEmpty) {
+    throw const SyncError('请输入学校服务器地址');
+  }
+  final parts = url.pathSegments;
+  final length = parts.isNotEmpty && parts.last.isEmpty
+      ? parts.length - 1
+      : parts.length;
+  final classLink = length >= 2 && parts[length - 2] == 'c';
+  final mobile = length > 0 && parts[length - 1] == 'm';
+  final keep =
+      length -
+      (classLink
+          ? 2
+          : mobile
+          ? 1
+          : 0);
+  final base =
+      url.origin +
+      (keep > 0
+          ? '/' + parts.take(keep).map(Uri.encodeComponent).join('/')
+          : '');
+  parseServerAddress(base);
+  final selection =
+      url.queryParameters['class'] ?? (classLink ? parts[length - 1] : '');
+  final ticket = Uri.splitQueryString(url.fragment)['qr'] ?? '';
+  return (base, selection.trim(), ticket.trim());
+}
+
 Uri parseServerAddress(String rawAddress) {
   final String trimmed = rawAddress.trim().replaceAll(RegExp(r'/+$'), '');
   final Uri? url = Uri.tryParse(trimmed);
@@ -549,10 +582,7 @@ class Classroom {
       }
       if (res.statusCode == 401 || res.statusCode == 403) {
         if (retry && code.trim().isNotEmpty) return await _renew();
-        throw const SyncError(
-          '班级授权已失效或需输入只读码/编辑码',
-          kind: SyncErrorKind.auth,
-        );
+        throw const SyncError('班级授权已失效或需输入只读码/编辑码', kind: SyncErrorKind.auth);
       }
       if (res.statusCode != 200) {
         throw SyncError(
@@ -566,10 +596,7 @@ class Classroom {
       if ((sessionToken.isNotEmpty || code.trim().isNotEmpty) &&
           raw['role'] == 'public') {
         if (retry) return await _renew();
-        throw const SyncError(
-          '班级授权已过期，拒绝切换到公开看板',
-          kind: SyncErrorKind.auth,
-        );
+        throw const SyncError('班级授权已过期，拒绝切换到公开看板', kind: SyncErrorKind.auth);
       }
       final Json boardJson = Map<String, dynamic>.from(
         raw['board'] as Map<dynamic, dynamic>,
@@ -719,10 +746,7 @@ class Classroom {
         );
       }
       if (res.statusCode == 401 || res.statusCode == 403) {
-        throw const SyncError(
-          '授权码无效，请重新连接',
-          kind: SyncErrorKind.auth,
-        );
+        throw const SyncError('授权码无效，请重新连接', kind: SyncErrorKind.auth);
       }
       if (res.statusCode != 200) {
         throw SyncError('服务端返回 ${res.statusCode}，请核对地址或重试');

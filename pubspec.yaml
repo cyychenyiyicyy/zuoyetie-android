@@ -1,7 +1,7 @@
 name: zuoyetie_android
 description: 作业帖 Android 客户端（与桌面端及网页端完全统一的 Flutter 界面）
 publish_to: none
-version: 2.1.0+25
+version: 2.0.3+26
 environment:
   sdk: ^3.13.0
 dependencies:
@@ -17,7 +17,7 @@ dependencies:
   zuoyetie:
     git:
       url: https://github.com/cyychenyiyicyy/zuoyetie.git
-      ref: feature/central-v3-unified
+      ref: c3418ef7c75adb9f60aff6fff31e2900e4892d5f
 dev_dependencies:
   flutter_test:
     sdk: flutter
@@ -41,3 +41,11 @@ flutter:
     - assets/books/
     - assets/stickers/
     - assets/themes/
+    - assets/type/NotoSansSC-OFL.txt
+  fonts:
+    - family: Board Sans
+      fonts:
+        - asset: assets/type/ui-regular.ttf
+          weight: 400
+        - asset: assets/type/ui-medium.ttf
+          weight: 500

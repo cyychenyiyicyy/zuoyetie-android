@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/services.dart' show rootBundle;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -54,6 +55,8 @@ Color subjectColorFor(Object? index, int fallback, {bool dark = false}) {
 }
 
 const FlutterSecureStorage _secureStore = FlutterSecureStorage();
+const _sessionKey = 'zyt_session_v2';
+const _preferencesKey = 'zyt_board_prefs';
 const String _kServerUrlKey = 'zyt_unified_server_url';
 const String _kClassIdKey = 'zyt_unified_class_id';
 const String _kClassSlugKey = 'zyt_unified_class_slug';
@@ -101,33 +104,46 @@ class App extends StatelessWidget {
           themeStoreProvider.overrideWithValue(themeStore),
         if (initialThemes.isNotEmpty)
           initialThemesProvider.overrideWithValue(initialThemes),
-        unifiedSessionPersistProvider.overrideWithValue(
-          ({
-            required String serverUrl,
-            required String classId,
-            required String classSlug,
-            required String token,
-            required String role,
-          }) async {
-            try {
-              if (serverUrl.isEmpty) {
-                await _secureStore.delete(key: _kServerUrlKey);
-                await _secureStore.delete(key: _kClassIdKey);
-                await _secureStore.delete(key: _kClassSlugKey);
-                await _secureStore.delete(key: _kTokenKey);
-                await _secureStore.delete(key: _kRoleKey);
-              } else {
-                await _secureStore.write(key: _kServerUrlKey, value: serverUrl);
-                await _secureStore.write(key: _kClassIdKey, value: classId);
-                await _secureStore.write(key: _kClassSlugKey, value: classSlug);
-                await _secureStore.write(key: _kTokenKey, value: token);
-                await _secureStore.write(key: _kRoleKey, value: role);
-              }
-            } catch (_) {}
-          },
-        ),
+        unifiedSessionPersistProvider.overrideWithValue(({
+          required String serverUrl,
+          required String classId,
+          required String classSlug,
+          required String token,
+          required String role,
+        }) async {
+          try {
+            // One encrypted record keeps an old credential from being
+            // paired with a new host after a partial write.
+            await _secureStore.write(
+              key: _sessionKey,
+              value: jsonEncode({
+                'server': serverUrl,
+                'class': classId,
+                'token': token,
+                'role': role,
+              }),
+            );
+            for (final key in [
+              _kServerUrlKey,
+              _kClassIdKey,
+              _kClassSlugKey,
+              _kTokenKey,
+              _kRoleKey,
+            ]) {
+              await _secureStore.delete(key: key);
+            }
+          } catch (_) {}
+        }),
         externalSyncHookProvider.overrideWith((ref) {
           return ExternalBoardSyncHook(
+            savePreferences: (prefs) async {
+              try {
+                await _secureStore.write(
+                  key: _preferencesKey,
+                  value: jsonEncode(prefs.toJson()),
+                );
+              } catch (_) {}
+            },
             isReadOnly: () {
               final sess = ref.read(unifiedClassSessionProvider);
               if (sess.serverUrl.isEmpty) return false; // Local offline mode
@@ -162,21 +178,20 @@ class _AndroidUnifiedTopBar extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final sess = ref.watch(unifiedClassSessionProvider);
     if (sess.serverUrl.isEmpty) {
-      return Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 12),
+      return Container(
+        color: Theme.of(context).colorScheme.surfaceContainerLow,
+        padding: const EdgeInsets.symmetric(horizontal: 18),
         child: Row(
-          children: <Widget>[
-            Image.asset('assets/icons/icon64.png', width: 22, height: 22),
-            const SizedBox(width: 8),
-            const Text(
-              '作业帖 · 本地模式',
-              style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700),
+          children: [
+            const Expanded(
+              child: Text(
+                '作业帖',
+                style: TextStyle(fontSize: 20, fontWeight: FontWeight.w600),
+              ),
             ),
-            const Spacer(),
-            TextButton.icon(
+            TextButton(
               onPressed: () => _openAndroidServerDialog(context),
-              icon: const Icon(Icons.dns_rounded, size: 16),
-              label: const Text('连接学校集控'),
+              child: const Text('连接学校集控'),
             ),
           ],
         ),
@@ -220,11 +235,39 @@ class _AndroidUnifiedRootState extends ConsumerState<_AndroidUnifiedRoot> {
 
   Future<void> _restoreSavedConnection() async {
     try {
-      final serverUrl = (await _secureStore.read(key: _kServerUrlKey)) ?? '';
-      final classId = (await _secureStore.read(key: _kClassIdKey)) ?? '';
-      final token = (await _secureStore.read(key: _kTokenKey)) ?? '';
-      final role = (await _secureStore.read(key: _kRoleKey)) ?? 'public';
-      if (serverUrl.trim().isNotEmpty && mounted) {
+      final record = await _secureStore.read(key: _sessionKey);
+      final saved = record == null ? null : jsonDecode(record) as Map;
+      final serverUrl =
+          saved?['server'] as String? ??
+          await _secureStore.read(key: _kServerUrlKey) ??
+          '';
+      final classId =
+          saved?['class'] as String? ??
+          await _secureStore.read(key: _kClassIdKey) ??
+          '';
+      final token =
+          saved?['token'] as String? ??
+          await _secureStore.read(key: _kTokenKey) ??
+          '';
+      final role =
+          saved?['role'] as String? ??
+          await _secureStore.read(key: _kRoleKey) ??
+          'public';
+      final preferences = await _secureStore.read(key: _preferencesKey);
+      if (serverUrl.trim().isNotEmpty &&
+          mounted &&
+          ref.read(unifiedClassSessionProvider).serverUrl.isEmpty) {
+        parseServerAddress(serverUrl);
+        if (preferences != null) {
+          final hw = ref.read(homeworkControllerProvider);
+          ref
+              .read(homeworkControllerProvider.notifier)
+              .applyExternalSnapshot(
+                db: hw.db.copyWith(
+                  prefs: UserPrefs.fromJson(jsonDecode(preferences)),
+                ),
+              );
+        }
         await ref
             .read(unifiedClassSessionProvider.notifier)
             .connect(
@@ -244,7 +287,8 @@ class _AndroidUnifiedRootState extends ConsumerState<_AndroidUnifiedRoot> {
     final sess = ref.watch(unifiedClassSessionProvider);
     return ZuoyetieApp(
       enableSplash: widget.enableSplash,
-      overlayBuilder: (sess.serverUrl.isNotEmpty && sess.needsAuth && !sess.loading)
+      overlayBuilder:
+          (sess.serverUrl.isNotEmpty && sess.needsAuth && !sess.loading)
           ? (ctx) => Material(
               color: const Color(0xD8111A15),
               child: Center(
@@ -268,9 +312,7 @@ class _AndroidUnifiedRootState extends ConsumerState<_AndroidUnifiedRoot> {
                           ),
                           const SizedBox(height: 6),
                           Text(
-                            sess.error.isNotEmpty
-                                ? sess.error
-                                : '请输入班级通行码解锁作业看板',
+                            sess.error.isNotEmpty ? sess.error : '输入通行码查看作业',
                             textAlign: TextAlign.center,
                           ),
                           const SizedBox(height: 16),
@@ -351,48 +393,19 @@ class _AndroidServerConnectDialogState
     });
 
     try {
-      String baseUrl = rawInput;
-      String preferredClass = '';
-      String qrTicket = '';
-      final parsed = Uri.tryParse(rawInput);
-      if (parsed != null && parsed.hasScheme && parsed.host.isNotEmpty) {
-        parseServerAddress(rawInput);
-        final pathSegs = parsed.pathSegments;
-        final mIdx = pathSegs.indexOf('m');
-        final cIdx = pathSegs.indexOf('c');
-        if (parsed.queryParameters['class']?.isNotEmpty == true) {
-          preferredClass = parsed.queryParameters['class']!.trim();
-        } else if (cIdx >= 0 && cIdx + 1 < pathSegs.length) {
-          preferredClass = Uri.decodeComponent(pathSegs[cIdx + 1]);
-        }
-        final frag = Uri.splitQueryString(parsed.fragment);
-        if ((frag['qr'] ?? '').isNotEmpty) {
-          qrTicket = frag['qr']!.trim();
-        }
-        if (mIdx >= 0 || cIdx >= 0) {
-          final prefixSegs = mIdx >= 0
-              ? pathSegs.take(mIdx)
-              : pathSegs.take(cIdx);
-          final prefixPath = prefixSegs.isEmpty
-              ? ''
-              : '/${prefixSegs.join('/')}';
-          baseUrl = '${parsed.origin}$prefixPath';
-        } else {
-          baseUrl = '${parsed.origin}${parsed.path}'.replaceAll(
-            RegExp(r'/+$'),
-            '',
-          );
-        }
-      } else {
-        throw const SyncError('服务器地址格式无效，请以 http:// 或 https:// 开头');
-      }
-
+      final (baseUrl, preferredClass, qrTicket) = parseClassLink(rawInput);
       final ctrl = ref.read(unifiedClassSessionProvider.notifier);
       await ctrl.connect(
         serverUrl: baseUrl,
         preferredClass: preferredClass,
         qrTicket: qrTicket,
       );
+      if (!mounted) return;
+      final session = ref.read(unifiedClassSessionProvider);
+      if (session.error.isNotEmpty &&
+          (!session.needsAuth || qrTicket.isNotEmpty)) {
+        throw SyncError(session.error);
+      }
       if (_codeCtrl.text.trim().isNotEmpty) {
         final unlockErr = await ctrl.unlockWithCode(_codeCtrl.text.trim());
         if (unlockErr != null && mounted) {
@@ -422,12 +435,11 @@ class _AndroidServerConnectDialogState
   Widget build(BuildContext context) {
     final currentUrl = ref.watch(unifiedClassSessionProvider).serverUrl;
     return AlertDialog(
-      title: Row(
-        children: <Widget>[
-          Image.asset('assets/icons/icon64.png', width: 24, height: 24),
-          const SizedBox(width: 8),
-          const Text('连接学校集控服务器'),
-        ],
+      scrollable: true,
+      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
+      title: const Text(
+        '连接学校',
+        style: TextStyle(fontSize: 21, fontWeight: FontWeight.w600),
       ),
       content: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 400),
@@ -439,7 +451,7 @@ class _AndroidServerConnectDialogState
               TextField(
                 controller: _urlCtrl,
                 decoration: InputDecoration(
-                  labelText: '服务器地址或教室二维码链接',
+                  labelText: '服务器地址或扫码链接',
                   hintText: 'http://192.168.1.10:8080',
                   errorText: _error,
                 ),
@@ -447,8 +459,11 @@ class _AndroidServerConnectDialogState
               const SizedBox(height: 12),
               TextField(
                 controller: _codeCtrl,
+                obscureText: true,
+                enableSuggestions: false,
+                autocorrect: false,
                 decoration: const InputDecoration(
-                  labelText: '班级通行码 / 编辑码（选填）',
+                  labelText: '通行码（选填）',
                   hintText: '公开班级可留空',
                 ),
               ),
@@ -479,7 +494,7 @@ class _AndroidServerConnectDialogState
         ),
         FilledButton(
           onPressed: _busy ? null : _connect,
-          child: Text(_busy ? '连接中…' : '立即连接'),
+          child: Text(_busy ? '连接中…' : '连接'),
         ),
       ],
     );

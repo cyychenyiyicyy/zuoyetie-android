@@ -9,7 +9,7 @@ import 'package:material_ui/material_ui.dart';
 
 const String currentVersion = String.fromEnvironment(
   'APP_VERSION',
-  defaultValue: '2.1.0',
+  defaultValue: '2.0.3',
 );
 const String project = 'cyychenyiyicyy/zuoyetie-android';
 const String apkName = 'Zuoyetie-Android.apk';

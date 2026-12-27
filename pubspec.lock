@@ -766,11 +766,11 @@ packages:
     dependency: "direct main"
     description:
       path: "."
-      ref: "feature/central-v3-unified"
-      resolved-ref: "3d6d3d9064828d17a5e98336ae3cf726782e4632"
+      ref: c3418ef7c75adb9f60aff6fff31e2900e4892d5f
+      resolved-ref: c3418ef7c75adb9f60aff6fff31e2900e4892d5f
       url: "https://github.com/cyychenyiyicyy/zuoyetie.git"
     source: git
-    version: "2.0.4+24"
+    version: "2.0.5+25"
 sdks:
   dart: ">=3.14.0 <4.0.0"
   flutter: ">=3.50.0"

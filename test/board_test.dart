@@ -10,6 +10,24 @@ import 'package:zuoyetie_android/main.dart';
 import 'package:zuoyetie_android/splash_overlay.dart';
 
 void main() {
+  test('QR fragments retain a validated deployment prefix', () {
+    expect(
+      parseClassLink('https://example.org/school/m/?class=one#qr=zt_qr_123'),
+      ('https://example.org/school', 'one', 'zt_qr_123'),
+    );
+    expect(parseClassLink('https://example.org/c/%E4%B8%80/'), (
+      'https://example.org',
+      '一',
+      '',
+    ));
+    for (final bad in [
+      'http://example.org/m/#qr=t',
+      'https://name@host/m/',
+      'file:///school',
+    ]) {
+      expect(() => parseClassLink(bad), throwsA(isA<SyncError>()));
+    }
+  });
   test('indexed light/dark subject palette and private network addresses', () {
     expect(subjectColorFor(0, 1), const Color(0xFFB3261E));
     expect(subjectColorFor(0, 1, dark: true), const Color(0xFFFF8A80));
