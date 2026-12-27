@@ -767,7 +767,7 @@ packages:
     description:
       path: "."
       ref: "feature/central-v3-unified"
-      resolved-ref: "4b030ffc67900afe4644e8ba8b06eb42950397ae"
+      resolved-ref: b893268dac27b2c83566d85a309eba8f85eaabe4
       url: "https://github.com/cyychenyiyicyy/zuoyetie.git"
     source: git
     version: "2.0.4+24"

@@ -32,10 +32,12 @@ flutter:
     - assets/author_avatar.png
     - assets/LICENSE
     - assets/PLUGIN-EXCEPTION.md
+    - assets/THIRD-PARTY-NOTICES.md
     - assets/icons/brand.svg
     - assets/icons/icon64.png
     - assets/icons/icon128.png
     - assets/icons/icon256.png
     - assets/icons/author_avatar.png
     - assets/books/
+    - assets/stickers/
     - assets/themes/

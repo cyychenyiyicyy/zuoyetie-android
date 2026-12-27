@@ -1,11 +1,15 @@
 import 'dart:async';
 
+import 'package:flutter/services.dart' show rootBundle;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:zuoyetie/app.dart';
 import 'package:zuoyetie/application/providers/homework_controller.dart';
 import 'package:zuoyetie/application/providers/unified_class_session.dart';
+import 'package:zuoyetie/core/theme/theme_pack.dart';
+import 'package:zuoyetie/data/repositories/local_homework_repository.dart';
+import 'package:zuoyetie/data/repositories/theme_pack_store.dart';
 import 'package:zuoyetie/domain/entities/homework_db.dart';
 import 'package:zuoyetie/presentation/screens/main_board_screen.dart';
 
@@ -56,9 +60,20 @@ const String _kClassSlugKey = 'zyt_unified_class_slug';
 const String _kTokenKey = 'zyt_unified_token';
 const String _kRoleKey = 'zyt_unified_role';
 
-void main() {
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  runApp(const App());
+  try {
+    await ThemePack.loadBundled(rootBundle);
+  } catch (_) {}
+  ThemePackStore? store;
+  var installed = const <ThemePack>[];
+  try {
+    final repo = LocalHomeworkRepository();
+    final dir = await repo.getDataDirectoryPath();
+    store = ThemePackStore(dir);
+    installed = await store.load();
+  } catch (_) {}
+  runApp(App(themeStore: store, initialThemes: installed));
 }
 
 /// Unified Android entry rendering the exact same Flutter desktop interface
@@ -69,15 +84,23 @@ class App extends StatelessWidget {
     super.key,
     this.enableSplash = true,
     this.initialLocalMode = false,
+    this.themeStore,
+    this.initialThemes = const <ThemePack>[],
   });
 
   final bool enableSplash;
   final bool initialLocalMode;
+  final ThemePackStore? themeStore;
+  final List<ThemePack> initialThemes;
 
   @override
   Widget build(BuildContext context) {
     return ProviderScope(
       overrides: [
+        if (themeStore != null)
+          themeStoreProvider.overrideWithValue(themeStore),
+        if (initialThemes.isNotEmpty)
+          initialThemesProvider.overrideWithValue(initialThemes),
         unifiedSessionPersistProvider.overrideWithValue(
           ({
             required String serverUrl,
@@ -87,11 +110,19 @@ class App extends StatelessWidget {
             required String role,
           }) async {
             try {
-              await _secureStore.write(key: _kServerUrlKey, value: serverUrl);
-              await _secureStore.write(key: _kClassIdKey, value: classId);
-              await _secureStore.write(key: _kClassSlugKey, value: classSlug);
-              await _secureStore.write(key: _kTokenKey, value: token);
-              await _secureStore.write(key: _kRoleKey, value: role);
+              if (serverUrl.isEmpty) {
+                await _secureStore.delete(key: _kServerUrlKey);
+                await _secureStore.delete(key: _kClassIdKey);
+                await _secureStore.delete(key: _kClassSlugKey);
+                await _secureStore.delete(key: _kTokenKey);
+                await _secureStore.delete(key: _kRoleKey);
+              } else {
+                await _secureStore.write(key: _kServerUrlKey, value: serverUrl);
+                await _secureStore.write(key: _kClassIdKey, value: classId);
+                await _secureStore.write(key: _kClassSlugKey, value: classSlug);
+                await _secureStore.write(key: _kTokenKey, value: token);
+                await _secureStore.write(key: _kRoleKey, value: role);
+              }
             } catch (_) {}
           },
         ),
@@ -435,11 +466,9 @@ class _AndroidServerConnectDialogState
             onPressed: _busy
                 ? null
                 : () async {
-                    await _secureStore.delete(key: _kServerUrlKey);
-                    await _secureStore.delete(key: _kTokenKey);
                     await ref
                         .read(unifiedClassSessionProvider.notifier)
-                        .logout();
+                        .disconnectToLocalMode();
                     if (context.mounted) Navigator.of(context).pop();
                   },
             child: const Text('切回本地'),
