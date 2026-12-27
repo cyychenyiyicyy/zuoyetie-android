@@ -766,8 +766,8 @@ packages:
     dependency: "direct main"
     description:
       path: "."
-      ref: c3418ef7c75adb9f60aff6fff31e2900e4892d5f
-      resolved-ref: c3418ef7c75adb9f60aff6fff31e2900e4892d5f
+      ref: "18a690aeeeca6f90715342dd653675ada64d7795"
+      resolved-ref: "18a690aeeeca6f90715342dd653675ada64d7795"
       url: "https://github.com/cyychenyiyicyy/zuoyetie.git"
     source: git
     version: "2.0.5+25"
